@@ -1,0 +1,49 @@
+name: check-keys
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/check.yml"]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          F: ${{ secrets.FINNHUB_API_KEY }}
+          M: ${{ secrets.MASSIVE_API_KEY }}
+          T: ${{ secrets.TIINGO_API_KEY }}
+          N: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          python3 - <<'EOF'
+          import os,json,time,datetime as D,urllib.request as U
+          now=time.time();o=[];E=os.environ.get
+          def g(u):
+              try:
+                  r=U.urlopen(U.Request(u,headers={"User-Agent":"x"}),timeout=20);return r.status,json.loads(r.read() or b"null")
+              except Exception as e: return getattr(e,"code",0),None
+          def a(t):
+              if not t: return "?"
+              t=t/1e9 if t>1e15 else t/1e3 if t>1e12 else t
+              return "%d min"%((now-t)/60)
+          def L(n,s,ok,x=""): o.append("%s: %s %s"%(n,"OK" if ok else "NO %s"%s,x))
+          d=D.datetime.utcnow();d1=d.strftime("%Y-%m-%d");d5=(d-D.timedelta(days=5)).strftime("%Y-%m-%d")
+          k=E("F","")
+          if k:
+              s,j=g("https://finnhub.io/api/v1/quote?symbol=NVDA&token="+k);L("Finnhub quote",s,bool(j and j.get("c")),a((j or {}).get("t")))
+              s,j=g("https://finnhub.io/api/v1/stock/candle?symbol=NVDA&resolution=1&from=%d&to=%d&token=%s"%(now-432000,now,k));ok=bool(j and j.get("s")=="ok");L("Finnhub 1min",s,ok,a(j["t"][-1]) if ok else "")
+          else: o.append("Finnhub: no key")
+          k=E("M","")
+          if k:
+              s,j=g("https://api.massive.com/v2/aggs/ticker/NVDA/range/1/minute/%s/%s?sort=desc&limit=5&apiKey=%s"%(d5,d1,k));r=(j or {}).get("results") or [];L("Massive 1min",s,bool(r),a(r[0]["t"]) if r else "")
+              s,j=g("https://api.massive.com/v2/snapshot/locale/us/markets/stocks/tickers/NVDA?apiKey="+k);t=(j or {}).get("ticker") or {};L("Massive snapshot",s,bool(t),a(t.get("updated")))
+              s,j=g("https://api.massive.com/v2/last/trade/NVDA?apiKey="+k);L("Massive last trade",s,bool(j and j.get("results")))
+          else: o.append("Massive: no key")
+          k=E("T","")
+          if k:
+              s,j=g("https://api.tiingo.com/iex/?tickers=NVDA&token="+k);ok=bool(j and isinstance(j,list));L("Tiingo live",s,ok,str(j[0].get("timestamp"))[:19] if ok else "")
+              s,j=g("https://api.tiingo.com/iex/NVDA/prices?startDate=%s&resampleFreq=1min&token=%s"%(d5,k));ok=bool(j and isinstance(j,list));L("Tiingo 1min",s,ok,"bars %d last %s"%(len(j),str(j[-1].get("date"))[:16]) if ok else "")
+          else: o.append("Tiingo: no key")
+          o.append("UTC "+d.strftime("%a %H:%M"));x="\n".join(o);print(x)
+          if E("N"):
+              try: U.urlopen(U.Request("https://ntfy.sh/"+E("N"),data=x.encode(),headers={"Title":"keys check"}),timeout=20)
+              except Exception: pass
+          EOF
