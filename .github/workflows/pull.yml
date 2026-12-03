@@ -1,0 +1,35 @@
+name: lab-pull
+on:
+  workflow_dispatch:
+  push:
+    paths: ["lab/pull.py", ".github/workflows/pull.yml"]
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: lab-pull
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: lab-${{ github.run_id }}
+          restore-keys: lab-
+      - env:
+          M: ${{ secrets.MASSIVE_API_KEY }}
+          BUDGET: "3000"
+        run: python3 lab/pull.py
+      - if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data
+          key: lab-${{ github.run_id }}
+      - run: python3 lab/test.py
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f data/more ]; then gh workflow run pull.yml --ref main; fi
