@@ -1,0 +1,19 @@
+name: lab-test
+on:
+  workflow_dispatch:
+  push:
+    paths: ["lab/test.py"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: lab-none
+          restore-keys: lab-
+      - run: python3 lab/test.py
