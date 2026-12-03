@@ -1,0 +1,48 @@
+name: trader
+on:
+  schedule:
+    - cron: "22,42 13,14 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "session or selftest"
+        required: true
+        default: "session"
+  push:
+    paths: [".github/workflows/trader.yml"]
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: trader
+jobs:
+  trader:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: lab-none
+          restore-keys: lab-
+      - uses: actions/cache/restore@v4
+        with:
+          path: trader/state
+          key: trader-state-${{ github.run_id }}
+          restore-keys: trader-state-
+      - env:
+          F: ${{ secrets.FINNHUB_API_KEY }}
+          M: ${{ secrets.MASSIVE_API_KEY }}
+          T: ${{ secrets.TIINGO_API_KEY }}
+          N: ${{ secrets.NTFY_TOPIC }}
+        run: python3 trader/trader.py "${{ github.event.inputs.mode || (github.event_name == 'push' && 'selftest') || 'session' }}"
+      - if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: trader/state
+          key: trader-state-${{ github.run_id }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f trader/state/more ]; then gh workflow run trader.yml --ref main -f mode=session; fi
