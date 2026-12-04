@@ -1,7 +1,7 @@
 name: trader
 on:
   schedule:
-    - cron: "22,42 13,14 * * 1-5"
+    - cron: "37 12 * * 1-5"
   workflow_dispatch:
     inputs:
       mode:
@@ -36,7 +36,7 @@ jobs:
           M: ${{ secrets.MASSIVE_API_KEY }}
           T: ${{ secrets.TIINGO_API_KEY }}
           N: ${{ secrets.NTFY_TOPIC }}
-        run: python3 trader/trader.py "${{ github.event.inputs.mode || (github.event_name == 'push' && 'selftest') || 'session' }}"
+        run: python3 trader/brain.py "${{ github.event.inputs.mode || 'session' }}"
       - if: always()
         uses: actions/cache/save@v4
         with:
