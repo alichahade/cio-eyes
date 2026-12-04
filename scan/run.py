@@ -71,6 +71,31 @@ def snapshot(df, mk, ref, date):
     return x
 scan.snapshot = snapshot
 
+# a one-day fall of half the price or more is almost always a break in the price record
+# (a company splitting in two, a restructuring) and not a fall the model was tested on: such a stock is not scored.
+BAD = set()
+_feat = scan.features
+def features(df, ref, fr):
+    d, mk = _feat(df, ref, fr)
+    try:
+        m = d.groupby("ticker").r1.min(); BAD.update(m[m <= -0.5].index)
+        print("price-record breaks set aside:", len(BAD))
+    except Exception: pass
+    return d, mk
+scan.features = features
+_snap2 = scan.snapshot
+def snapshot2(df, mk, ref, date):
+    x = _snap2(df, mk, ref, date)
+    return x[~x.ticker.isin(BAD)].reset_index(drop=True) if len(x) else x
+scan.snapshot = snapshot2
+_save = scan.book_save
+def book_save(bk):
+    out = [p["t"] for p in bk.get("pending", []) if p["t"] in BAD]
+    if out: print("removed from the paper book before entry (price-record break):", out)
+    bk["pending"] = [p for p in bk.get("pending", []) if p["t"] not in BAD]
+    _save(bk)
+scan.book_save = book_save
+
 _main = scan.main
 def main():
     # the model must not run blind: if the macro readings are missing, say so and stop before any alert
