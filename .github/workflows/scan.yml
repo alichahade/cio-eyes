@@ -1,0 +1,59 @@
+name: scan
+on:
+  schedule:
+    - cron: "15 12 * * 2-6"
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/scan.yml"]
+permissions:
+  contents: write
+concurrency:
+  group: scan
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cp -f scan/scan_up/* scan/
+          sha256sum -c <<'SUMS'
+          03e1995b12df1fd7d4aff6122a539ac78f289b27c082c234681b1af9ade78c18  scan/model.b64
+          8b781987a3e3e85cbb4f5d58435f560488dfae44f36618ab3c8e37cd1d1d89f4  scan/company.b64
+          fc7e335b1b9c4a1f8fd235fdb280c59c0c94f00f9ca8313d03b47d00ece8e9a7  scan/company.py
+          b4bd6c26e44a0bebb62b06eccc12aed31d352283db5856d4eb18dced6274a260  scan/scan.py
+          a622d0e2dc21d19e3a3266c915269985bd0b29c8b9fbc52a147c2e697608be59  scan/cik.txt
+          SUMS
+      - uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: lab-none
+          restore-keys: lab-
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/daily
+            data/cs.txt
+            data/fred
+          key: scan-none
+          restore-keys: scan-
+      - run: pip install -q numpy pandas
+      - env:
+          M: ${{ secrets.MASSIVE_API_KEY }}
+          N: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          python3 scan/company.py || echo "company layer skipped"
+          python3 scan/scan.py run
+      - if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/daily
+            data/cs.txt
+            data/fred
+          key: scan-${{ github.run_id }}
+      - run: |
+          git config user.name "cio-scan"
+          git config user.email "cio-scan@users.noreply.github.com"
+          git add scan/book.json scan/out/latest.json scan/out/company.json 2>/dev/null || git add scan/book.json scan/out/latest.json
+          git diff --cached --quiet || (git commit -m "scan: paper book update" && git pull --rebase && git push)
