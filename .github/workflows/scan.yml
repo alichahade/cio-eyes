@@ -43,7 +43,7 @@ jobs:
           N: ${{ secrets.NTFY_TOPIC }}
         run: |
           python3 scan/company.py || echo "company layer skipped"
-          python3 scan/scan.py run
+          python3 scan/run.py run
       - if: always()
         uses: actions/cache/save@v4
         with:
