@@ -71,7 +71,7 @@ def snapshot(df, mk, ref, date):
     return x
 scan.snapshot = snapshot
 
-# a one-day fall of half the price or more is almost always a break in the price record
+# a one-day fall of half the price or more (or a one-day jump to double or more) is almost always a break in the price record
 # (a company splitting in two, a restructuring) and not a fall the model was tested on: such a stock is not scored.
 BAD = set()
 _feat = scan.features
@@ -79,6 +79,9 @@ def features(df, ref, fr):
     d, mk = _feat(df, ref, fr)
     try:
         m = d.groupby("ticker").r1.min(); BAD.update(m[m <= -0.5].index)
+        # a one-day jump to double or more is the same kind of break in the other direction
+        # (a ticker symbol handed to another company, a reverse split not adjusted): not scored either.
+        mx = d.groupby("ticker").r1.max(); BAD.update(mx[mx >= 1.0].index)
         print("price-record breaks set aside:", len(BAD))
     except Exception: pass
     return d, mk
