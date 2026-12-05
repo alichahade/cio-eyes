@@ -110,5 +110,23 @@ def main():
         print("STOP: macro readings missing:", miss); scan.push("مسح الخلية: ما اشتغل اليوم", "قراءات السوق العامة ما انسحبت (%d من 7)، فما طلّعت أسهم حتى ما يكون الحكم ناقص." % len(miss), "2"); return
     scan.fred = lambda cache=None: fr
     _main()
+    worth_note()
+
+def worth_note():
+    # add the "company worth owning" reading (8 checks on the business, from company.py) to every candidate of today's file.
+    # It describes the company for the judge; it is not a gate and not a buy signal.
+    import json, os
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        comp = json.load(open(here + "/out/company.json")).get("c", {}); f = here + "/out/latest.json"; d = json.load(open(f)); n = 0
+        for k in ("new", "top", "watch"):
+            for r in d.get(k, []) if isinstance(d.get(k), list) else []:
+                c = comp.get(r.get("t"))
+                if c and "g" in c:
+                    r["worth"] = c["g"]; n += 1
+                    r["worth_ar"] = ("شركة قوية: نجحت بكل الفحوص الـ 8" if c["g"] == 8 else "نجحت بـ %d من 8 فحوص؛ الضعيف: %s" % (c["g"], c.get("gw", "")))
+                elif isinstance(r, dict): r["worth_ar"] = "ما في قراءة لشغل الشركة: لازم تنقرا باليد"
+        json.dump(d, open(f, "w"), ensure_ascii=False); print("worth reading added to", n, "candidates")
+    except Exception as e: print("worth note skipped:", e)
 if __name__ == "__main__":
     main()
