@@ -93,6 +93,9 @@ def book_save(bk):
     out = [p["t"] for p in bk.get("pending", []) if p["t"] in BAD]
     if out: print("removed from the paper book before entry (price-record break):", out)
     bk["pending"] = [p for p in bk.get("pending", []) if p["t"] not in BAD]
+    gone = [p["t"] for p in bk.get("open", []) if p["t"] in BAD]
+    if gone: print("removed from the paper book, entry cancelled (price-record break):", gone)
+    bk["open"] = [p for p in bk.get("open", []) if p["t"] not in BAD]
     _save(bk)
 scan.book_save = book_save
 
