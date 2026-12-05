@@ -20,7 +20,7 @@ jobs:
           sha256sum -c <<'SUMS'
           03e1995b12df1fd7d4aff6122a539ac78f289b27c082c234681b1af9ade78c18  scan/model.b64
           8b781987a3e3e85cbb4f5d58435f560488dfae44f36618ab3c8e37cd1d1d89f4  scan/company.b64
-          fc7e335b1b9c4a1f8fd235fdb280c59c0c94f00f9ca8313d03b47d00ece8e9a7  scan/company.py
+          365037928ab0d7f9ddeb2269a0e05e9e7b0145ccc5c3b09f7376bf87457227c3  scan/company.py
           b4bd6c26e44a0bebb62b06eccc12aed31d352283db5856d4eb18dced6274a260  scan/scan.py
           a622d0e2dc21d19e3a3266c915269985bd0b29c8b9fbc52a147c2e697608be59  scan/cik.txt
           SUMS
