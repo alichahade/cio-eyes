@@ -32,7 +32,7 @@ try:
 except Exception:  # pragma: no cover
     NY = None
 
-VERSION = "eyes-2.1"
+VERSION = "eyes-2.2"
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.environ.get("EYES_STATE", os.path.join(HERE, "state"))
 OUT_DIR = os.path.join(HERE, "out")
@@ -58,6 +58,9 @@ OWN_NEWS_RX = re.compile(r"(?i)\b(earnings|results|quarter|guidance|outlook|fore
 
 PACE = 1.05   # Finnhub free plan: 60 calls a minute
 
+# eyes-2.2 (20 Dec 2026, owner: «الأرقام بتوصف وما بتمنع»): the entry and exit lines no longer say a default «لا» or «ممنوع». They give the
+# measured number with what it means, say that the cause decides, allow a planned second tranche on a strong name that fell with the
+# market, and call the next-close exit the measured one (holding longer is allowed while the cause stands). Same brain wording: cpu-1.10.
 # eyes-2.1 (owner note 67, 12 Nov 2026: «عاجل بتوصلني بوقتها، مش بعد ساعتين»; NVDA's chief executive resigned at 8:48 AM New York
 # time and the owner heard from the desk 1.5 hours later, after the stock had touched 148). The owner's HOLDINGS (secret HOLDINGS,
 # else holdings.txt) are watched every 5 minutes from 7:00 AM to 8:00 PM New York time: a critical headline rings at once (loud),
@@ -337,19 +340,19 @@ def plan_line(q, heads, held, spy_pct=None, soxx_pct=None):
             # owner note 69, lab/own_drop_stop.py (3,571 own-news falls of 10%+ on S&P 500 members, 2000-2026): a stop under the day's
             # low is hit 69 times in 100 within 20 sessions and turns the average from +0.5% to -0.2% (60 sessions: +2.7% to -0.4%);
             # it halves the worst 1 in 10 (-18% to -8%). The size cap protects as well without the cost, so the rule is the size.
-            return ("دخول: لا. الوقعة على خبر الشركة نفسها، وبالتاريخ بيطلع تاني يوم 47 مرة من 100 بس (معدّل ‎-0.4%‎).\n"
-                    "خروج: " + ("إذا السهم فوق حدّه بمحفظتك، خفّف للحد اليوم، وخلّي الباقي بلا وقف قريب: الوقف تحت أوطى اليوم بينضرب 69 مرة من 100 خلال شهر، وبيقلب المعدّل لخسارة." if held else "ما في صفقة."))
+            return ("دخول: السبب بيقرر. الوقعة على خبر الشركة نفسها، وبالقياس بيطلع تاني يوم 47 مرة من 100 (معدّل ‎-0.4%‎)، يعني الرقم لحاله ما بيعطي أفضلية: اقرا الخبر، وإذا ما بيضرب شغل الشركة فدفعة أولى صغيرة.\n"
+                    "خروج: " + ("إذا السهم عدّى خط التركيز بمحفظتك، احسب قديش دولار بالخطر وقرّر؛ وبلا وقف قريب: الوقف تحت أوطى اليوم بينضرب 69 مرة من 100 خلال شهر، وبيقلب المعدّل لخسارة." if held else "الفكرة بتنكسر إذا الخبر طلع بيضرب شغل الشركة."))
         if wave and pct <= PANIC_DROP:
             g = panic_grade(None)
             if held:
-                return ("دخول: لا تزيد، عندك منه (التعزيز على النازل ممنوع).\n"
+                return ("دخول: عندك منه. دفعة تانية مخططة قبل مسموحة إذا الشركة قوية والنزلة من موجة السوق؛ الزيادة العشوائية غلط.\n"
                         "خروج: خلّي. الوقعة مع موجة السوق بلا خبر خاص، وبالتاريخ بيطلع تاني يوم %d مرة من 100 (معدّل +%.1f%%)." % (round(g["win"] * 100), g["avg"]))
             return ("دخول: قرب السكرة (3:50 العصر بنيويورك) حوالي %.2f، حجم صغير.\n"
-                    "خروج: سكرة بكرا مهما صار. بالتاريخ طلع %d مرة من 100، معدّل +%.1f%%. ما في وقف قريب لأنو بينضرب أغلب الأوقات، والحماية من الحجم." % (last, round(g["win"] * 100), g["avg"]))
-        return ("دخول: لا. نزلة مع السوق بلا أفضلية مقاسة.\n"
-                "خروج: " + ("خلّي، إلا إذا السهم فوق حدّه بمحفظتك." if held else "ما في صفقة."))
-    return ("دخول: لا تلحق. الطلعة الكبيرة بيوم ما إلها أفضلية بعدها (بيسبق السوق 53 مرة من 100 على 40 جلسة).\n"
-            "خروج: " + ("إذا صار فوق حدّه بمحفظتك، خفّف للحد وخود ربح الزيادة؛ غير هيك خلّي." if held else "ما في صفقة."))
+                    "خروج: الطلعة المقاسة سكرة بكرا (بالتاريخ طلع %d مرة من 100، معدّل +%.1f%%)؛ المسك أكتر مسموح إذا السبب بعده قائم. ما في وقف قريب لأنو بينضرب أغلب الأوقات، والحماية من الحجم." % (last, round(g["win"] * 100), g["avg"]))
+        return ("دخول: ما في أفضلية مقاسة لنزلة بهالحجم مع السوق. إذا الشركة قوية فهي فرصة بدفعات، والسبب بيقرر.\n"
+                "خروج: " + ("خلّي؛ وإذا عدّى خط التركيز بمحفظتك احسب قديش دولار بالخطر." if held else "الفكرة بتنكسر إذا طلع للنزلة سبب خاص بالشركة."))
+    return ("دخول: الطلعة الكبيرة بيوم ما إلها أفضلية مقاسة بعدها (بيسبق السوق 53 مرة من 100 على 40 جلسة). الملاحقة بتكبّر الخطر: استنّى رجعة أو صغّر الحجم.\n"
+            "خروج: " + ("إذا صار فوق خط التركيز بمحفظتك، فكّر تاخد ربح الزيادة؛ غير هيك خلّي." if held else "الفكرة بتنكسر إذا رجع تحت سعر افتتاح اليوم."))
 
 
 def holdings_list():
@@ -393,8 +396,8 @@ def holdings_watch(fh, st, n, once, in_session=True, quotes=None):
                 continue   # the step alert of this check already carries this headline: one ring, not two
             if CRIT_RX.search(h.get("h", "")) and (time.time() - (h.get("at") or 0)) < 6 * 3600:
                 px = ("\nالسعر %.2f (%+.1f%%)" % (q["last"], q["pct"])) if q else ""
-                pl = plan_line(q, [h], True, mk.get("SPY"), mk.get("SOXX")) if q else ("دخول: لا قبل ما يفتح السوق ويبيّن ردّ الفعل.\n"
-                     "خروج: إذا السهم فوق حدّه بمحفظتك، خفّف للحد أول الجلسة.")
+                pl = plan_line(q, [h], True, mk.get("SPY"), mk.get("SOXX")) if q else ("دخول: استنّى يفتح السوق ويبيّن ردّ الفعل، والسبب بيقرر.\n"
+                     "خروج: إذا السهم فوق خط التركيز بمحفظتك، احسب قديش دولار بالخطر قبل الافتتاح.")
                 once("hnews:" + k, "عاجل: خبر على %s (%s)" % (t, t12(n)),
                      "سهم بمحفظتك." + px + "\nالخبر:\n" + h.get("h", "") + ("\n" + h.get("src", "") if h.get("src") else "") + "\n" + pl,
                      priority=5, tags=["rotating_light"])
@@ -824,9 +827,9 @@ def selftest():
     pl_own = plan_line({"sym": "NVDA", "pct": -13.1, "last": 151.0, "low": 148.0}, [{"h": "Nvidia CEO resigns"}], True, -0.3, -2.0)
     pl_wave = plan_line({"sym": "ZZZ", "pct": -12.0, "last": 50.0, "low": 49.0}, [{"h": "Stocks slide as yields jump"}], False, -4.0, -3.0)
     pl_up = plan_line({"sym": "CRWV", "pct": 24.7, "last": 60.0}, [], True, 1.0, 6.0)
-    check("plan: own news = no entry, exit by size (no near stop)", pl_own.startswith("دخول: لا.") and "خفّف للحد" in pl_own and "بلا وقف قريب" in pl_own)
-    check("plan: wave fall = entry near the close, exit tomorrow", "دخول: قرب السكرة" in pl_wave and "50.00" in pl_wave and "سكرة بكرا" in pl_wave)
-    check("plan: big rise = do not chase", pl_up.startswith("دخول: لا تلحق") and "خفّف للحد" in pl_up)
+    check("plan: own news = the cause decides, no near stop, no ban", pl_own.startswith("دخول: السبب بيقرر") and "خط التركيز" in pl_own and "بلا وقف قريب" in pl_own and "ممنوع" not in pl_own)
+    check("plan: wave fall = entry near the close, measured exit tomorrow, holding allowed", "دخول: قرب السكرة" in pl_wave and "50.00" in pl_wave and "سكرة بكرا" in pl_wave and "مهما صار" not in pl_wave)
+    check("plan: big rise = chasing adds risk, no default no", pl_up.startswith("دخول: الطلعة الكبيرة") and "خط التركيز" in pl_up and "لا تلحق" not in pl_up)
     check("holdings: one ring for the story (the step carries the headline)", len(rings) == 1 and not [r for r in rings if r[0].startswith("hnews:")])
     rings2, st2 = [], {"sent": {}}
     def fonce2(k, *a, **kw):
