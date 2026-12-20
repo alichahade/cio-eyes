@@ -23,6 +23,7 @@ import re
 import sys
 import time
 import urllib.error
+import base64
 import urllib.parse
 import urllib.request
 
@@ -32,7 +33,7 @@ try:
 except Exception:  # pragma: no cover
     NY = None
 
-VERSION = "eyes-2.3"
+VERSION = "eyes-2.4"
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.environ.get("EYES_STATE", os.path.join(HERE, "state"))
 OUT_DIR = os.path.join(HERE, "out")
@@ -58,6 +59,9 @@ OWN_NEWS_RX = re.compile(r"(?i)\b(earnings|results|quarter|guidance|outlook|fore
 
 PACE = 1.05   # Finnhub free plan: 60 calls a minute
 
+# eyes-2.4 (20 Dec 2026, owner: «المهام تشتغل عالحدث مش عالساعة»): when something happens the eyes also write a small PUBLIC file,
+# eyes/wake.json, so the gate task wakes the right Claude task only on an event. The file holds the KIND and the time of each event
+# and nothing else: never a ticker, a headline, a price or anything about the owner's holdings (wake_kind, wake_payload).
 # eyes-2.3 also keeps a free book of the radar's own ideas (ledger.json in the private memory): each panic idea and quiet-drop idea
 # is written the day it is sent and measured after the close by its path and by 1000$ (ledger_settle), with a running tally.
 # eyes-2.3 (20 Dec 2026): the dated results of the owner's holdings ring the session before and on the morning (holdings_events),
@@ -103,6 +107,70 @@ def clean_err(e):
         if v:
             s = s.replace(v, "***")
     return re.sub(r"(token|apiKey)=[^&\s]+", r"\1=***", s)
+
+
+WAKE_PATH = "eyes/wake.json"
+
+
+def wake_kind(k):
+    """the public kind of a ring key; None = this ring wakes nobody. Nothing after the first colon of a key ever leaves this function."""
+    head = k.split(":", 1)[0]
+    if head in ("hstep", "hnews", "hcal"):
+        return "holdings"
+    if head in ("shock", "panic_ideas", "panic_none"):
+        return "shock"
+    if head in ("early", "vix30", "mover"):
+        return "market"
+    return None
+
+
+def wake_note(st, k, n):
+    """remember one public event for the wake file: one per kind and hour"""
+    kind = wake_kind(k)
+    if not kind:
+        return
+    at = n.astimezone(dt.timezone.utc)
+    slot = "%s:%s" % (kind, at.strftime("%Y-%m-%dT%H"))
+    ev = st.setdefault("wake", [])
+    if not any(x.get("slot") == slot for x in ev):
+        ev.append({"kind": kind, "at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "slot": slot})
+        st["wake_dirty"] = True
+
+
+def wake_payload(st):
+    return {"v": 1, "by": VERSION, "day": st.get("day"),
+            "events": [{"kind": x["kind"], "at": x["at"]} for x in (st.get("wake") or [])[-40:]]}
+
+
+def wake_flush(st, dry=False):
+    """write eyes/wake.json to the repository with the job's own token, only when a new event was noted"""
+    if not st.get("wake_dirty"):
+        return False
+    tok, repo = secret("GH_TOKEN"), os.environ.get("GITHUB_REPOSITORY", "")
+    if dry or not tok or not repo:
+        print("wake: %d events (not on GitHub or dry: not published)" % len(st.get("wake") or []))
+        return False
+    url = "https://api.github.com/repos/%s/contents/%s" % (repo, WAKE_PATH)
+    hd = {"User-Agent": UA, "Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json", "Content-Type": "application/json"}
+    try:
+        sha = None
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=hd), timeout=20) as r:
+                sha = json.loads(r.read().decode("utf-8")).get("sha")
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+        body = {"message": "eyes: wake", "content": base64.b64encode(json.dumps(wake_payload(st), ensure_ascii=False).encode("utf-8")).decode("ascii"),
+                "branch": os.environ.get("GITHUB_REF_NAME", "main")}
+        if sha:
+            body["sha"] = sha
+        with urllib.request.urlopen(urllib.request.Request(url, data=json.dumps(body).encode(), headers=hd, method="PUT"), timeout=20) as r:
+            print("wake: published", r.status)
+        st["wake_dirty"] = False
+        return True
+    except Exception as e:   # the wake file must never stop the watch; it is tried again at the next check
+        print("wake failed:", str(e).replace(tok, "***"))
+        return False
 
 
 def http_get(url, timeout=20, raw=False):
@@ -476,12 +544,14 @@ def extended(dry=False):
         ok = ring(*a, dry=dry, **kw)
         st["sent"][k] = n.isoformat()
         st["log"].append({"k": k, "at": n.isoformat(), "title": a[0], "msg": a[1], "p": kw.get("priority", 3)})
+        wake_note(st, k, n)
         return ok
     holdings_watch(fh, st, n, once, in_session=False)
     try:
         holdings_events(fh, st, n, once)
     except Exception as e:   # the calendar must never stop the news watch
         print("calendar failed:", clean_err(e))
+    wake_flush(st, dry)
     save(stp, st)
     return 0
 
@@ -512,6 +582,7 @@ def intraday(dry=False):
         ok = ring(*a, dry=dry, **kw)
         st["sent"][k] = n.isoformat()
         st["log"].append({"k": k, "at": n.isoformat(), "title": a[0], "msg": a[1], "p": kw.get("priority", 3)})
+        wake_note(st, k, n)
         return ok
 
     # 0) eyes-2.1: the owner's holdings first (critical news at once, each new step of the move)
@@ -520,6 +591,7 @@ def intraday(dry=False):
         hq = holdings_watch(fh, st, n, once, in_session=True)
     except Exception as e:
         print("holdings check failed:", clean_err(e))
+    wake_flush(st, dry)
     save(stp, st)
 
     # 1) the market
@@ -527,11 +599,13 @@ def intraday(dry=False):
     spy = idx.get("SPY")
     if not spy:
         print("no SPY quote: stop")
+        wake_flush(st, dry)
         save(stp, st)
         return 1
     # market closed today (holiday): the quote time is not today
     if spy.get("t") and dt.datetime.fromtimestamp(spy["t"], NY).date().isoformat() != today:
         print("SPY quote is not from today: market closed")
+        wake_flush(st, dry)
         save(stp, st)
         return 0
     vx = vix_live()
@@ -584,6 +658,7 @@ def intraday(dry=False):
     still = any(pct.get(s) is not None and pct[s] <= SHOCK[s] for s in SHOCK)   # the panic must still be on at sweep time
     if st.get("shock") and still and (n.hour, n.minute) >= SWEEP_FROM and not st.get("swept"):
         st["swept"] = n.isoformat()
+        wake_flush(st, dry)
         save(stp, st)
         ideas = sweep(fh, pct, vx, quotes)
         st["panic_ideas"] = ideas
@@ -611,6 +686,7 @@ def intraday(dry=False):
         st["sent"]["hello"] = n.isoformat()
         ring("العيون شغّالة (%s)" % t12(n), mk, priority=1, dry=dry)
     st["calls"] = fh.calls
+    wake_flush(st, dry)
     save(stp, st)
     write_day(st)
     print("calls", fh.calls)
@@ -960,6 +1036,13 @@ def selftest():
     holdings_events(FCal(), stc, nfix, conce)   # the same day: nothing more is asked or rung
     check("calendar: one ring for the next session's report, after a Friday it is Monday", len(calr) == 1 and "NVDA" in calr[0][1] and "2026-12-21" in calr[0][2] and "بعد الإغلاق" in calr[0][1] and "ممنوع" not in calr[0][2])
     os.environ.pop("HOLDINGS", None)
+    stw = {"day": "2026-12-18"}
+    for kk in ("hnews:NVDA:abc", "hstep:NVDA:d:5", "mover:MU", "shock", "sell_reminder", "hcal:AMD:2026-12-21:p"):
+        wake_note(stw, kk, nfix)
+    wp = json.dumps(wake_payload(stw), ensure_ascii=False)
+    check("wake: the public file carries kinds and times only, never a ticker",
+          all(x not in wp for x in ("NVDA", "MU", "AMD", "abc")) and [x["kind"] for x in wake_payload(stw)["events"]] == ["holdings", "market", "shock"]
+          and stw.get("wake_dirty") is True and wake_flush(stw, dry=True) is False)
     led = {"open": [], "closed": []}
     ledger_add(led, "panic", "2026-12-14", "AAA", 100.0)
     ledger_add(led, "panic", "2026-12-14", "AAA", 100.0)      # the same idea is written once
