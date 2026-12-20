@@ -32,7 +32,7 @@ try:
 except Exception:  # pragma: no cover
     NY = None
 
-VERSION = "eyes-2.2"
+VERSION = "eyes-2.3"
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.environ.get("EYES_STATE", os.path.join(HERE, "state"))
 OUT_DIR = os.path.join(HERE, "out")
@@ -58,6 +58,10 @@ OWN_NEWS_RX = re.compile(r"(?i)\b(earnings|results|quarter|guidance|outlook|fore
 
 PACE = 1.05   # Finnhub free plan: 60 calls a minute
 
+# eyes-2.3 also keeps a free book of the radar's own ideas (ledger.json in the private memory): each panic idea and quiet-drop idea
+# is written the day it is sent and measured after the close by its path and by 1000$ (ledger_settle), with a running tally.
+# eyes-2.3 (20 Dec 2026): the dated results of the owner's holdings ring the session before and on the morning (holdings_events),
+# from the free earnings calendar, once a day at the first check outside the session. No account data is read or written.
 # eyes-2.2 (20 Dec 2026, owner: «الأرقام بتوصف وما بتمنع»): the entry and exit lines no longer say a default «لا» or «ممنوع». They give the
 # measured number with what it means, say that the cause decides, allow a planned second tranche on a strong name that fell with the
 # market, and call the next-close exit the measured one (holding longer is allowed while the cause stands). Same brain wording: cpu-1.10.
@@ -202,6 +206,12 @@ class Finnhub:
             return None
         return {"sym": sym, "last": r["c"], "prev": r["pc"], "pct": (r["c"] / r["pc"] - 1) * 100, "high": r.get("h"),
                 "low": r.get("l"), "t": r.get("t")}
+
+    def earnings(self, sym, fr, to):
+        """dated results of one symbol between two dates (Finnhub earnings calendar): [{"date", "hour"}]"""
+        r = self.get("/calendar/earnings", symbol=sym, **{"from": fr.isoformat(), "to": to.isoformat()})
+        rows = (r or {}).get("earningsCalendar") if isinstance(r, dict) else None
+        return [{"date": str(x.get("date") or ""), "hour": str(x.get("hour") or "")} for x in (rows or []) if x.get("date")]
 
     def news(self, sym, days=2):
         to = now_ny().date()
@@ -405,6 +415,48 @@ def holdings_watch(fh, st, n, once, in_session=True, quotes=None):
     return quotes
 
 
+def next_session(d):
+    """the next weekday after d (exchange holidays are not known here: a holiday shifts the reminder one day early, never late)"""
+    x = d + dt.timedelta(days=1)
+    while x.weekday() >= 5:
+        x += dt.timedelta(days=1)
+    return x
+
+
+HOUR_AR = {"bmo": "قبل الافتتاح", "amc": "بعد الإغلاق", "dmh": "خلال الجلسة"}
+
+
+def holdings_events(fh, st, n, once):
+    """eyes-2.3 (20 Dec 2026, owner: «كل شي بنقدر نحطه على GitHub حطه»): the dated results of the owner's holdings, free, once a day.
+    One ring the session before the report and one on its morning. The report is a coin toss: said, and carried in the size."""
+    today = n.date()
+    if st.get("cal_day") == today.isoformat():
+        return 0
+    st["cal_day"] = today.isoformat()
+    nxt, rung = next_session(today), 0
+    for t in [x for x in holdings_list() if re.fullmatch(r"[A-Z][A-Z.\-]{0,5}", x)][:25]:
+        try:
+            rows = fh.earnings(t, today, nxt)
+        except Exception as e:
+            print("calendar", "" if PUBLIC_LOG else t, clean_err(e))
+            continue
+        for ev in rows[:2]:
+            when = HOUR_AR.get(ev["hour"], "")
+            if ev["date"] == today.isoformat():
+                title, lead = "اليوم نتايج %s%s" % (t, (" (" + when + ")") if when else ""), "النتايج اليوم"
+            elif ev["date"] == nxt.isoformat():
+                title, lead = "الجلسة الجاية نتايج %s%s" % (t, (" (" + when + ")") if when else ""), "النتايج بـ %s" % ev["date"]
+            else:
+                continue
+            if once("hcal:%s:%s" % (t, ev["date"]) + (":d" if ev["date"] == today.isoformat() else ":p"), title,
+                    "سهم بمحفظتك.\n" + lead + ((" " + when) if when else "") + ".\n"
+                    "دخول: النتايج رمية. إذا بدّك تدخل قبلها فبحجم أصغر، والأهدى بعدها.\n"
+                    "خروج: إذا السهم فوق خط التركيز بمحفظتك، احسب قديش دولار بالخطر قبل النتايج وقرّر.",
+                    priority=4, tags=["calendar"]):
+                rung += 1
+    return rung
+
+
 def extended(dry=False):
     """outside the session (7:00 AM to 9:33 AM and 4:05 PM to 8:00 PM New York time): the holdings' critical news only."""
     key = secret("FINNHUB_API_KEY")
@@ -426,6 +478,10 @@ def extended(dry=False):
         st["log"].append({"k": k, "at": n.isoformat(), "title": a[0], "msg": a[1], "p": kw.get("priority", 3)})
         return ok
     holdings_watch(fh, st, n, once, in_session=False)
+    try:
+        holdings_events(fh, st, n, once)
+    except Exception as e:   # the calendar must never stop the news watch
+        print("calendar failed:", clean_err(e))
     save(stp, st)
     return 0
 
@@ -536,8 +592,8 @@ def intraday(dry=False):
             body = []
             for i, x in enumerate(ideas[:5], 1):
                 body.append("%d) %s %+.1f%% على %.2f، وقف %.2f" % (i, x["t"], x["pct"], x["last"], x["last"] * 0.92))
-            once("panic_ideas", "أفكار يوم الذعر: اشتري قبل السكرة (%s)" % t12(n),
-                 "\n".join(body) + "\nالقاعدة: شرا قبل سكرة اليوم، بيع بكرا عالسكرة. لا تمسكها يومين (المقاس بيصير أسوأ).\n"
+            once("panic_ideas", "أفكار يوم الذعر، المقاس: شرا قبل السكرة (%s)" % t12(n),
+                 "\n".join(body) + "\nالمقاس: شرا قبل سكرة اليوم وطلعة بكرا عالسكرة. المسك ليوم تاني نتيجته بالمقاس أضعف. هاي قراءة مقاسة مش أمر، والقرار إلك.\n"
                  "المقاس من 2000 (درجة %s): %s.\nسلة أعمق 5 أسهم: ربح 60 من 100 يوم، معدّل +2.5%%." % (g["id"], stats_line(g["win"], g["avg"], g.get("p10"))),
                  priority=5, tags=["moneybag"])
         else:
@@ -548,8 +604,8 @@ def intraday(dry=False):
     prev = st.get("prev") or {}
     if prev.get("panic_ideas") and (n.hour, n.minute) >= SELL_REMIND_AT:
         names = "، ".join(x["t"] for x in prev["panic_ideas"][:5])
-        once("sell_reminder", "بيع أفكار امبارح عالسكرة (%s)" % t12(n),
-             "%s: القاعدة بيع اليوم قبل السكرة. المسك ليوم تاني نتيجته أضعف (ربح 52 من 100 بدل 60)." % names, priority=5, tags=["bell"])
+        once("sell_reminder", "موعد الطلعة المقاسة لأفكار امبارح (%s)" % t12(n),
+             "%s: موعد الطلعة المقاسة اليوم قبل السكرة. المسك ليوم تاني نتيجته بالمقاس أضعف (ربح 52 من 100 بدل 60). تذكير مش أمر: إذا السبب لسا قايم القرار إلك." % names, priority=5, tags=["bell"])
 
     if not st["sent"].get("hello"):
         st["sent"]["hello"] = n.isoformat()
@@ -641,6 +697,55 @@ def update_hist(key, keep):
     return h
 
 
+LEDGER_HORIZON = {"panic": 1, "quiet": 5}
+LEDGER_AR = {"panic": "ارتداد بعد الذعر", "quiet": "نزلة هادية"}
+
+
+def ledger_add(led, kind, day, t, entry):
+    """one line per idea the radar sent: written the day it was sent, before the outcome is known"""
+    k = "%s:%s:%s" % (kind, day, t)
+    if entry and not any(x["k"] == k for x in led["open"] + led["closed"]):
+        led["open"].append({"k": k, "kind": kind, "day": day, "t": t, "entry": float(entry)})
+
+
+def ledger_settle(led, h):
+    """eyes-2.3: measure every idea by its path on daily closes (highest and lowest close on the way) and by its last close
+    at the measured horizon (1 session for a panic idea, 5 for a quiet drop). Returns the ideas settled in this call."""
+    dates, done, still = h.get("dates") or [], [], []
+    for x in led["open"]:
+        after = [(d, c) for d, c in zip(dates, (h.get("c") or {}).get(x["t"]) or []) if d > x["day"] and c]
+        hz = LEDGER_HORIZON.get(x["kind"], 5)
+        if len(after) < hz:
+            still.append(x)
+            continue
+        path = [c / x["entry"] - 1 for _, c in after[:hz]]
+        x.update({"exit_day": after[hz - 1][0], "ret": round(path[-1] * 100, 2),
+                  "max_gain": round(max(path) * 100, 2), "max_fall": round(min(path) * 100, 2)})
+        done.append(x)
+    led["open"], led["closed"] = still, (led["closed"] + done)[-400:]
+    return done
+
+
+def ledger_tally(led, kind):
+    rows = [x for x in led["closed"] if x["kind"] == kind]
+    if not rows:
+        return None
+    return {"n": len(rows), "wins": sum(1 for x in rows if x["ret"] > 0), "avg": sum(x["ret"] for x in rows) / len(rows)}
+
+
+def ledger_text(done, led):
+    body = []
+    for x in done[:8]:
+        body.append("%s (%s، %s): %+.1f%% يعني %+.0f$ لكل 1000$. عالطريق أعلى سكرة %+.1f%% وأدنى سكرة %+.1f%%." % (
+            x["t"], LEDGER_AR.get(x["kind"], x["kind"]), x["day"], x["ret"], x["ret"] * 10, x["max_gain"], x["max_fall"]))
+    for kind in ("panic", "quiet"):
+        ta = ledger_tally(led, kind)
+        if ta:
+            body.append("سجل %s لهلّق: %d فكرة، ربح منها %d، المعدّل %+.1f%%%s." % (
+                LEDGER_AR[kind], ta["n"], ta["wins"], ta["avg"], " (عيّنة صغيرة)" if ta["n"] < 20 else ""))
+    return "\n".join(body)
+
+
 def nightly(dry=False):
     n = now_ny()
     today = n.date().isoformat()
@@ -668,6 +773,21 @@ def nightly(dry=False):
                 if len(picks) >= 5:
                     break
             night["quiet"] = picks
+            lp = os.path.join(STATE_DIR, "ledger.json")
+            led = load(lp, {"open": [], "closed": []})
+            try:
+                done = ledger_settle(led, h)
+                stn = load(os.path.join(STATE_DIR, "state.json"), {})
+                for x in (stn.get("panic_ideas") or []) if stn.get("day") == today else []:
+                    ledger_add(led, "panic", today, x["t"], x.get("last"))
+                for x in picks:
+                    ledger_add(led, "quiet", today, x["t"], x.get("last"))
+                save(lp, led)
+                night["ledger"] = {"settled": done, "open": len(led["open"]), "closed": len(led["closed"])}
+                if done:
+                    ring("نتيجة أفكار الرادار (%d)" % len(done), ledger_text(done, led), priority=3, tags=["bar_chart"], dry=dry)
+            except Exception as e:   # the book-keeping must never stop the nightly work
+                print("ledger failed:", clean_err(e))
             if picks:
                 body = []
                 for i, x in enumerate(picks, 1):
@@ -675,7 +795,7 @@ def nightly(dry=False):
                     body.append("%d) %s نزل %.1f%% بـ5 جلسات بلا حجم، آخر سعر %.2f، وقف تحت %.2f (درجة %s: ربح %d من 100، معدّل %+.1f%%)" % (
                         i, x["t"], -x["r5"], x["last"], x["low5"] * 0.98, x["tier"], round(tr.get("win", 0.6) * 100), tr.get("avg", 2.0)))
                 ring("نزلة هادية عميقة: فكرة لبكرا عالفتحة",
-                     "\n".join(body) + "\nالقاعدة: شرا عالفتحة، بيع بعد 5 جلسات عالسكرة. إذا طلع خبر سيء ورا النزلة، الفكرة بتسقط.",
+                     "\n".join(body) + "\nالمقاس: شرا عالفتحة وطلعة بعد 5 جلسات عالسكرة. إذا طلع خبر سيء ورا النزلة، الفكرة بتسقط. قراءة مقاسة مش أمر، والقرار إلك.",
                      priority=4, tags=["chart_with_upwards_trend"], dry=dry)
         else:
             print("no bars for today yet (holiday or late data)")
@@ -688,7 +808,7 @@ def nightly(dry=False):
         night["fear"] = fs
         ring("الخوف سكّر فوق %d لأول مرة بـ20 جلسة" % fs["level"],
              "VIX سكّر %.1f. المقاس من 2000: QQQ بعد 60 جلسة %+.1f%% (ربح %d من 100، أسوأ مرة %+.1f%%). "
-             "شرا QQQ بالتقسيط: نص بكرا ونص إذا نزل كمان 5%%. البيع بعد 60 جلسة أو إذا رجع الخوف تحت 20." % (
+             "المقاس كان على شرا QQQ بالتقسيط: نص بكرا ونص إذا نزل كمان 5%%، وطلعة بعد 60 جلسة أو إذا رجع الخوف تحت 20. قراءة مقاسة مش أمر." % (
                  fs["vix"], lv.get("qqq_60d", 4.56), round(lv.get("win", 0.69) * 100), lv.get("worst_60d", -28.6)),
              priority=5, tags=["rotating_light"], dry=dry)
     st = load(os.path.join(STATE_DIR, "state.json"), {})
@@ -824,6 +944,38 @@ def selftest():
     holdings_watch(FakeFH(), stt, nn, fonce, in_session=True)
     os.environ.pop("HOLDINGS", None)
     check("holdings: step 12 once, loud", [r for r in rings if r[0].startswith("hstep:NVDA:d:12")] == [("hstep:NVDA:d:12", 5)])
+    class FCal:
+        def earnings(self, t, fr, to):
+            return [{"date": next_session(fr).isoformat(), "hour": "amc"}] if t == "NVDA" else []
+    os.environ["HOLDINGS"] = "NVDA MU"
+    stc, calr = {"sent": {}}, []
+    def conce(k, *a, **kw):
+        if k in stc["sent"]:
+            return False
+        stc["sent"][k] = 1
+        calr.append((k, a[0], a[1], kw.get("priority")))
+        return True
+    nfix = dt.datetime(2026, 12, 18, 7, 5, tzinfo=NY)
+    holdings_events(FCal(), stc, nfix, conce)
+    holdings_events(FCal(), stc, nfix, conce)   # the same day: nothing more is asked or rung
+    check("calendar: one ring for the next session's report, after a Friday it is Monday", len(calr) == 1 and "NVDA" in calr[0][1] and "2026-12-21" in calr[0][2] and "بعد الإغلاق" in calr[0][1] and "ممنوع" not in calr[0][2])
+    os.environ.pop("HOLDINGS", None)
+    led = {"open": [], "closed": []}
+    ledger_add(led, "panic", "2026-12-14", "AAA", 100.0)
+    ledger_add(led, "panic", "2026-12-14", "AAA", 100.0)      # the same idea is written once
+    ledger_add(led, "quiet", "2026-12-14", "BBB", 50.0)
+    hfix = {"dates": ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17"],
+            "c": {"AAA": [100.0, 104.0, 99.0, 98.0], "BBB": [50.0, 48.0, 52.0, 53.0]}}
+    dn = ledger_settle(led, hfix)
+    check("ledger: a panic idea settles on the next close, a quiet idea waits for 5 sessions",
+          len(dn) == 1 and dn[0]["t"] == "AAA" and dn[0]["ret"] == 4.0 and len(led["open"]) == 1 and led["open"][0]["t"] == "BBB")
+    hfix["dates"] += ["2026-12-18", "2026-12-21"]
+    hfix["c"]["BBB"] += [51.0, 55.0]
+    dn2 = ledger_settle(led, hfix)
+    check("ledger: the path keeps the highest and the lowest close on the way",
+          len(dn2) == 1 and dn2[0]["ret"] == 10.0 and dn2[0]["max_fall"] == -4.0 and dn2[0]["max_gain"] == 10.0 and dn2[0]["exit_day"] == "2026-12-21")
+    lt = ledger_text(dn2, led)
+    check("ledger: the result is said in percent and per 1000$, with the tally", "+100$" in lt and "عيّنة صغيرة" in lt and "BBB" in lt)
     pl_own = plan_line({"sym": "NVDA", "pct": -13.1, "last": 151.0, "low": 148.0}, [{"h": "Nvidia CEO resigns"}], True, -0.3, -2.0)
     pl_wave = plan_line({"sym": "ZZZ", "pct": -12.0, "last": 50.0, "low": 49.0}, [{"h": "Stocks slide as yields jump"}], False, -4.0, -3.0)
     pl_up = plan_line({"sym": "CRWV", "pct": 24.7, "last": 60.0}, [], True, 1.0, 6.0)
