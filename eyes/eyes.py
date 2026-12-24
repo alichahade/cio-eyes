@@ -30,10 +30,12 @@ import urllib.request
 try:
     from zoneinfo import ZoneInfo
     NY = ZoneInfo("America/New_York")
+    AMS = ZoneInfo("Europe/Amsterdam")   # eyes-2.5: every time on the phone is Amsterdam time (the owner's rule)
 except Exception:  # pragma: no cover
     NY = None
+    AMS = None
 
-VERSION = "eyes-2.4"
+VERSION = "eyes-2.6"
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.environ.get("EYES_STATE", os.path.join(HERE, "state"))
 OUT_DIR = os.path.join(HERE, "out")
@@ -59,6 +61,21 @@ OWN_NEWS_RX = re.compile(r"(?i)\b(earnings|results|quarter|guidance|outlook|fore
 
 PACE = 1.05   # Finnhub free plan: 60 calls a minute
 
+# eyes-2.6 (24 Dec 2026, owner: «ممنوع يروح الشغل اشتغلناه ما ينرفع»): one file that carries BOTH lines of work. Three versions built on
+# 14-17 Nov 2026 were never uploaded, and the versions of 20-22 Dec were built on the older uploaded file, so their work was missing.
+# It is back here, said in Arabic and in Amsterdam time like every other alert:
+#   (a) owner note 84, 14 Nov 2026 («أي خبر بيأثّر عالسوق، أي شي بيصير بشكل مفاجئ، لازم يوصلني بسرعة»): market-wide breaking news at every
+#       check, in the session and outside it (market_news_watch: the general news wire, a headline of the last 25 minutes; a crisis
+#       word rings loud and is the only market headline that wakes the Claude tasks through eyes/wake.json; an ordinary market
+#       headline rings at most 6 times a day so the phone is not flooded, a crisis always rings);
+#   (b) owner, 17 Nov 2026: a bare «CEO» or «oust» in a headline is not news («Hive CEO says...»): only a departure rings (CRIT_RX);
+#   (c) 17 Nov 2026: the source's own short summary under a critical headline («الشرح»), translated like the headline or left out;
+#   (d) owner, 17 Nov 2026 («ما بدي إنكليزي، فقط عربي»): carried by eyes-2.5 below (translate_ar, ar_head, arabic_only).
+# eyes-2.5 (22 Dec 2026, owner: «ممنوع الانجليزيه»): nothing English reaches the phone except tickers. A headline is translated to
+# Arabic by a free service with no key (the public headline is the only text sent: Google's free endpoint, then MyMemory); when
+# both fail, an Arabic line says what kind of news it is. Source names are said in Arabic. ring() checks every alert last: an
+# English word that is not a ticker is translated with its neighbours, or dropped. Every time on the phone is Amsterdam time (the
+# owner's rule), «بالليل» at night; the market logic still runs on New York time.
 # eyes-2.4 (20 Dec 2026, owner: «المهام تشتغل عالحدث مش عالساعة»): when something happens the eyes also write a small PUBLIC file,
 # eyes/wake.json, so the gate task wakes the right Claude task only on an event. The file holds the KIND and the time of each event
 # and nothing else: never a ticker, a headline, a price or anything about the owner's holdings (wake_kind, wake_payload).
@@ -73,7 +90,14 @@ PACE = 1.05   # Finnhub free plan: 60 calls a minute
 # time and the owner heard from the desk 1.5 hours later, after the stock had touched 148). The owner's HOLDINGS (secret HOLDINGS,
 # else holdings.txt) are watched every 5 minutes from 7:00 AM to 8:00 PM New York time: a critical headline rings at once (loud),
 # and in the session every new step of the day's move rings (5, 8, 12, 15, 20%).
-CRIT_RX = re.compile(r"(?i)\b(ceo|chief executive|resign|steps? down|stepping down|ousted|oust|fired|terminat|succession|interim|"
+# eyes-2.6 (from the file of 17 Nov 2026 that was never uploaded): a bare «CEO» or «oust» in a headline is not news («Hive CEO says...»,
+# an opinion piece on ousting): only a departure rings. 24 Dec 2026: «stepped down», a retirement, an exit, a transition or a named
+# successor of the chief executive ring too (the 17 Nov pattern did not see them once the bare word was gone).
+CRIT_RX = re.compile(r"(?i)\b(resigns?|resignation|step(s|ped|ping)? (down|aside)|ousted|ouster|is fired|was fired|fires (its )?(ceo|chief)|terminated|"
+                     r"succession plan|interim (ceo|chief)|"
+                     r"(ceo|chief executive)( \S+){0,3} (departs?|to depart|is departing|retires?|to retire|is retiring|is replaced|replaced|out as|is out|exits)\b|"
+                     r"(ceo|chief executive) (departure|retirement|exit|transition|succession)|(departure|retirement|exit|firing) of (its |the )?(ceo|chief executive)|"
+                     r"(names?|appoints?|hires?) (a )?new (ceo|chief executive)|new (ceo|chief executive) (named|appointed)|"
                      r"investigat|probe|fbi|doj|subpoena|sec charges|indict|fraud|guidance cut|cuts? (its )?(guidance|outlook|forecast)|"
                      r"lowers? (guidance|outlook|forecast)|withdraws? guidance|offering|dilut|convertible|bankrupt|chapter 11|delist|halt|"
                      r"recall|downgrade|short seller|short report|restat|export (ban|curb|restriction)|sanction)")
@@ -89,9 +113,23 @@ def now_ny():
 def t12(d):
     """12-hour Levantine time: 2:45 بعد الضهر"""
     h, m = d.hour, d.minute
-    part = "الصبح" if h < 12 else ("الضهر" if h < 14 else ("بعد الضهر" if h < 18 else "المسا"))
+    part = "بالليل" if (h < 5 or h >= 22) else ("الصبح" if h < 12 else ("الضهر" if h < 14 else ("بعد الضهر" if h < 18 else "المسا")))
     h12 = h % 12 or 12
     return "%d:%02d %s" % (h12, m, part)
+
+
+def t12a(d):
+    """eyes-2.5: the same moment said in Amsterdam time (the owner's rule). A time with no zone is read as New York time."""
+    if AMS is None:
+        return t12(d)
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=NY)
+    return t12(d.astimezone(AMS))
+
+
+def ny_at_ams(h, m):
+    """a New York clock time of today said in Amsterdam time (6 hours later, 5 in the weeks when the clocks change apart)"""
+    return t12a(now_ny().replace(hour=h, minute=m, second=0, microsecond=0))
 
 
 def secret(name):
@@ -119,7 +157,7 @@ def wake_kind(k):
         return "holdings"
     if head in ("shock", "panic_ideas", "panic_none"):
         return "shock"
-    if head in ("early", "vix30", "mover"):
+    if head in ("early", "vix30", "mover", "mkth"):   # eyes-2.6: a crisis headline («mkth») wakes; an ordinary market headline («mkt») does not
         return "market"
     return None
 
@@ -212,8 +250,203 @@ PUBLIC_LOG = os.environ.get("EYES_PUBLIC") == "1"
 
 
 # ----------------------------------------------------------------------------------------------------------------- ring
+# ----------------------------------------------------------------------------------------------------------- Arabic only
+TR_OFF = False   # the selftest works offline
+TR_URLS = (("google", "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ar&dt=t&q="),
+           ("mymemory", "https://api.mymemory.translated.net/get?langpair=en%7Car&q="))
+TR_CACHE = {}
+LATIN_RX = re.compile(r"[A-Za-z][A-Za-z'\-]*")
+RUN_RX = re.compile(r"[A-Za-z][A-Za-z0-9.,:;'&%$/()\- \t]*[A-Za-z0-9)%]|[A-Za-z]")
+AR_RX = re.compile(r"[\u0600-\u06FF]")
+IDX_SYMS = {"SPY", "QQQ", "SOXX", "VIX", "IWM", "DIA"}
+
+
+def allowed_syms():
+    """the tickers that may stay in Latin letters: the owner's holdings, the watch list, the S&P 500 list and the index funds"""
+    wl = {x.strip().upper() for x in re.split(r"[,\s]+", os.environ.get("WATCHLIST", "")) if x.strip()}
+    return IDX_SYMS | set(holdings_list()) | set(lines("sp500.txt")) | set(lines("watch.txt")) | wl
+
+
+def latin_left(s, allowed=None):
+    """the English words of a text that are not tickers (a ticker is written in capitals and is on the lists)"""
+    al = allowed_syms() if allowed is None else allowed
+    return [w for w in LATIN_RX.findall(s or "") if not (w.isupper() and w.strip(".-") in al)]
+
+
+def translate_ar(text):
+    """Arabic for one short English text, or None. Free services with no key; nothing but the text itself is sent,
+    and nothing of it is printed (the run log of a public repository is public)."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    if text in TR_CACHE:
+        return TR_CACHE[text]
+    if TR_OFF:
+        return None
+    out = None
+    for name, base in TR_URLS:
+        try:
+            r = http_get(base + urllib.parse.quote(text[:450]), timeout=12)
+            if name == "google":
+                cand = "".join(seg[0] for seg in (r[0] or []) if isinstance(seg, list) and seg and isinstance(seg[0], str))
+            else:
+                ok200 = str((r or {}).get("responseStatus")) == "200"
+                cand = (((r or {}).get("responseData") or {}).get("translatedText") or "") if ok200 else ""
+            cand = (cand or "").strip()
+            if cand and AR_RX.search(cand) and "MYMEMORY" not in cand.upper():
+                out = cand
+                break
+        except Exception as e:
+            print("translate (%s) failed: %s" % (name, type(e).__name__))
+    TR_CACHE[text] = out
+    return out
+
+
+KIND_AR = (
+    (r"downgrad|cut to (sell|underperform|neutral|hold)", "محلل خفّض تقييم السهم"),
+    (r"upgrad|raised to (buy|outperform|overweight)", "محلل رفع تقييم السهم"),
+    (r"price target", "محلل غيّر السعر المستهدف للسهم"),
+    (r"export (ban|curb|control|restriction)|sanction|tariff", "قيود تصدير أو عقوبات أو رسوم بتطال الشركة"),
+    (r"\bceo\b|chief executive|resign|steps? down|stepping down|succession|interim|fired|ousted", "تغيير بإدارة الشركة"),
+    (r"investigat|probe|subpoena|lawsuit|\bsues?\b|\bsued\b|fraud|indict|\bdoj\b|\bfbi\b|sec charges", "تحقيق أو دعوى على الشركة"),
+    (r"guidance|outlook|forecast", "خبر عن توقعات الشركة"),
+    (r"earnings|results|quarter|revenue|\bbeats?\b|\bmiss(es|ed)?\b", "خبر عن نتايج الشركة"),
+    (r"offering|dilut|convertible", "الشركة عم تطرح أسهم أو سندات جديدة"),
+    (r"acqui|merger|buyout|takeover|\bdeal\b", "صفقة أو استحواذ"),
+    (r"\bfda\b|clinical|trial|approv", "خبر دوا أو موافقة أو تجربة سريرية"),
+    (r"recall", "سحب منتج من السوق"),
+    (r"bankrupt|chapter 11|delist", "إفلاس أو شطب من البورصة"),
+    (r"\bhalt", "إيقاف تداول السهم"),
+    (r"short seller|short report", "تقرير من بايع على المكشوف"),
+)
+
+
+def kind_ar(text):
+    """the kind of one headline, said in Arabic (used when no translation came back)"""
+    for rx, ar in KIND_AR:
+        if re.search("(?i)" + rx, text or ""):
+            return ar
+    return "خبر جديد عن الشركة"
+
+
+def ar_head(text):
+    """one headline for the phone, in Arabic: translated; else its kind in Arabic, saying the title was not translated"""
+    tr = translate_ar(text)
+    if tr:
+        tr = arabic_only(tr)
+        if tr and AR_RX.search(tr) and not latin_left(tr):
+            return tr
+    return kind_ar(text) + " (العنوان ما انترجم)"
+
+
+SRC_AR = {"yahoo": "ياهو", "yahoofinance": "ياهو", "reuters": "رويترز", "bloomberg": "بلومبرغ", "cnbc": "سي إن بي سي",
+          "marketwatch": "ماركت ووتش", "seekingalpha": "سيكينغ ألفا", "benzinga": "بنزينغا", "barrons": "بارونز",
+          "wsj": "وول ستريت جورنال", "wallstreetjournal": "وول ستريت جورنال", "financialtimes": "فايننشال تايمز",
+          "ft": "فايننشال تايمز", "investing": "إنفستنغ", "fool": "موتلي فول", "motleyfool": "موتلي فول", "zacks": "زاكس",
+          "thefly": "ذا فلاي", "tipranks": "تيب رانكس", "investorplace": "إنفستور بليس", "businessinsider": "بيزنس إنسايدر",
+          "forbes": "فوربس", "ap": "أسوشيتد برس", "associatedpress": "أسوشيتد برس", "cnn": "سي إن إن",
+          "foxbusiness": "فوكس بيزنس", "globenewswire": "غلوب نيوزواير", "businesswire": "بيزنس واير",
+          "prnewswire": "بي آر نيوزواير", "sec": "هيئة الأوراق المالية الأمريكية", "finnhub": "فينهب", "fintel": "فينتل",
+          "gurufocus": "غورو فوكس", "thestreet": "ذا ستريت", "nasdaq": "ناسداك", "morningstar": "مورنينغ ستار",
+          "simplywallst": "سيمبلي وول ستريت", "dowjones": "داو جونز", "mtnewswires": "إم تي نيوزوايرز", "proactive": "بروأكتيف",
+          "investopedia": "إنفستوبيديا", "techcrunch": "تك كرانش", "theinformation": "ذا إنفورميشن", "axios": "أكسيوس",
+          "nytimes": "نيويورك تايمز", "newyorktimes": "نيويورك تايمز", "washingtonpost": "واشنطن بوست", "theverge": "ذا فيرج",
+          "electrek": "إلكتريك", "insidermonkey": "إنسايدر مونكي", "247wallst": "24/7 وول ستريت", "chartmill": "تشارت ميل",
+          "stocktwits": "ستوك تويتس", "kiplinger": "كيبلينغر", "investors": "إنفستورز بزنس ديلي", "ibd": "إنفستورز بزنس ديلي",
+          "accesswire": "أكسس واير", "zerohedge": "زيرو هيدج", "investorsobserver": "إنفستورز أوبزرفر", "quiverquant": "كويفر كوانت"}
+
+
+def src_ar(src):
+    """a news source said in Arabic, or "" when it has no Arabic name"""
+    key = re.sub(r"[^a-z0-9]", "", (src or "").lower().replace(".com", ""))
+    if not key:
+        return ""
+    if key in SRC_AR:
+        return SRC_AR[key]
+    for k, v in SRC_AR.items():
+        if len(k) > 4 and k in key:
+            return v
+    tr = translate_ar(src)
+    return tr if tr and AR_RX.search(tr) and not latin_left(tr, set()) else ""
+
+
+def src_line(src):
+    s = src_ar(src)
+    return ("\nالمصدر: " + s) if s else ""
+
+
+def grade_ar(g):
+    return {"A": "أ", "B": "ب"}.get(str(g), str(g))
+
+
+def sum_ar(summary, headline=""):
+    """eyes-2.6: the source's own short summary in Arabic, or "" (no translation, no line: never English)"""
+    sm = " ".join(str(summary or "").split())[:260]
+    if not sm or sm == " ".join(str(headline or "").split()):
+        return ""
+    tr = translate_ar(sm)
+    if not tr:
+        return ""
+    tr = arabic_only(tr)
+    return tr if tr and AR_RX.search(tr) and not latin_left(tr) else ""
+
+
+MKT_KIND_AR = (
+    (r"\bwar\b|invad|invasion|missile|airstrike|attack|explosion|nuclear|martial law|\bcoup\b", "حدث أمني أو عسكري كبير"),
+    (r"bank (failure|collapse|run)|\bdefault\b|collapse", "أزمة مالية أو مصرفية"),
+    (r"circuit breaker|halt|flash crash|suspended", "توقيف تداول أو هبوط مفاجئ بالسوق"),
+    (r"pandemic|lockdown|earthquake|tsunami", "كارثة أو وباء"),
+    (r"\bfed\b|federal reserve|powell|fomc|rate (hike|cut|decision)|hikes? rates|cuts? rates|\becb\b|bank of japan|\bboj\b", "خبر عن البنوك المركزية والفايدة"),
+    (r"tariff|sanction|export (ban|curb|control)|chip (ban|export)", "رسوم جمركية أو عقوبات أو قيود تصدير"),
+    (r"\bcpi\b|inflation", "خبر عن التضخم"),
+    (r"jobs report|payrolls|unemployment", "خبر عن الوظايف والبطالة"),
+    (r"\bgdp\b|recession", "خبر عن النمو أو الركود"),
+    (r"shutdown|debt ceiling|downgrade", "خبر عن الحكومة الأمريكية أو ديونها"),
+    (r"treasury yield", "حركة قوية بعوائد السندات"),
+    (r"\bopec\b|\boil\b", "حركة قوية بالنفط"),
+    (r"plunge|tumble|sink|crash", "السوق عم ينزل بقوة"),
+    (r"soar|surge", "السوق عم يطلع بقوة"),
+)
+
+
+def mkt_head(text):
+    """eyes-2.6: one market headline for the phone, in Arabic: translated; else its kind in Arabic, saying the title was not translated"""
+    tr = translate_ar(text)
+    if tr:
+        tr = arabic_only(tr)
+        if tr and AR_RX.search(tr) and not latin_left(tr):
+            return tr
+    for rx, ar in MKT_KIND_AR:
+        if re.search("(?i)" + rx, text or ""):
+            return ar + " (العنوان ما انترجم)"
+    return "خبر بيحرّك السوق (العنوان ما انترجم)"
+
+
+def arabic_only(s, allowed=None):
+    """the last check before the phone: each run of English words that is not tickers is translated, or its English words are
+    dropped (tickers and numbers stay)"""
+    if not s or not latin_left(s, allowed):
+        return s
+    al = allowed_syms() if allowed is None else allowed
+
+    def keep_word(w):
+        return w.isupper() and w.strip(".-") in al
+
+    def fix(m):
+        run = m.group(0)
+        if all(keep_word(w) for w in LATIN_RX.findall(run)):
+            return run
+        tr = translate_ar(run)
+        if tr and AR_RX.search(tr) and not latin_left(tr, al):
+            return tr
+        return LATIN_RX.sub(lambda w: w.group(0) if keep_word(w.group(0)) else "", run)
+    out = RUN_RX.sub(fix, s)
+    return "\n".join(re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in out.split("\n"))
+
+
 def ring(title, message, priority=3, tags=None, dry=False):
     """send one notification to the owner's phone (ntfy). priority 5 = urgent (loud, through do-not-disturb)."""
+    title, message = arabic_only(title), arabic_only(message)   # eyes-2.5: the last check, nothing English but tickers
     topic = secret("NTFY_TOPIC")
     body = {"topic": topic or "", "title": title, "message": message, "priority": int(priority), "tags": tags or []}
     if PUBLIC_LOG:   # a public repository shows its run log to everyone: no names, no text
@@ -289,7 +522,7 @@ class Finnhub:
             return []
         r.sort(key=lambda x: -(x.get("datetime") or 0))
         cut = time.time() - (days + 1) * 86400
-        return [{"h": x.get("headline", "")[:160], "src": x.get("source", ""), "at": x.get("datetime")} for x in r
+        return [{"h": x.get("headline", "")[:160], "sum": " ".join(str(x.get("summary") or "").split())[:260], "src": x.get("source", ""), "at": x.get("datetime")} for x in r
                 if (x.get("datetime") or 0) >= cut][:6]
 
 
@@ -425,8 +658,8 @@ def plan_line(q, heads, held, spy_pct=None, soxx_pct=None):
             if held:
                 return ("دخول: عندك منه. دفعة تانية مخططة قبل مسموحة إذا الشركة قوية والنزلة من موجة السوق؛ الزيادة العشوائية غلط.\n"
                         "خروج: خلّي. الوقعة مع موجة السوق بلا خبر خاص، وبالتاريخ بيطلع تاني يوم %d مرة من 100 (معدّل +%.1f%%)." % (round(g["win"] * 100), g["avg"]))
-            return ("دخول: قرب السكرة (3:50 العصر بنيويورك) حوالي %.2f، حجم صغير.\n"
-                    "خروج: الطلعة المقاسة سكرة بكرا (بالتاريخ طلع %d مرة من 100، معدّل +%.1f%%)؛ المسك أكتر مسموح إذا السبب بعده قائم. ما في وقف قريب لأنو بينضرب أغلب الأوقات، والحماية من الحجم." % (last, round(g["win"] * 100), g["avg"]))
+            return ("دخول: قرب السكرة (%s) حوالي %.2f، حجم صغير.\n"
+                    "خروج: الطلعة المقاسة سكرة بكرا (بالتاريخ طلع %d مرة من 100، معدّل +%.1f%%)؛ المسك أكتر مسموح إذا السبب بعده قائم. ما في وقف قريب لأنو بينضرب أغلب الأوقات، والحماية من الحجم." % (ny_at_ams(15, 50), last, round(g["win"] * 100), g["avg"]))
         return ("دخول: ما في أفضلية مقاسة لنزلة بهالحجم مع السوق. إذا الشركة قوية فهي فرصة بدفعات، والسبب بيقرر.\n"
                 "خروج: " + ("خلّي؛ وإذا عدّى خط التركيز بمحفظتك احسب قديش دولار بالخطر." if held else "الفكرة بتنكسر إذا طلع للنزلة سبب خاص بالشركة."))
     return ("دخول: الطلعة الكبيرة بيوم ما إلها أفضلية مقاسة بعدها (بيسبق السوق 53 مرة من 100 على 40 جلسة). الملاحقة بتكبّر الخطر: استنّى رجعة أو صغّر الحجم.\n"
@@ -435,6 +668,55 @@ def plan_line(q, heads, held, spy_pct=None, soxx_pct=None):
 
 def holdings_list():
     return [x.strip().upper() for x in re.split(r"[,\s]+", os.environ.get("HOLDINGS", "")) if x.strip()] or lines("holdings.txt")
+
+
+# eyes-2.6 (first written 14 Nov 2026 and never uploaded; owner note 84: «أي خبر بيأثّر عالسوق، أي شي بيصير بشكل مفاجئ، لازم يوصلني بسرعة»):
+# market-wide breaking news at every check. An ordinary market headline rings at most MKT_DAY_CAP times a day (the owner's note on
+# notifications, 21 Oct 2026: a daily cap so they do not pile up); a crisis headline always rings.
+MKT_DAY_CAP = 6
+MKT_HOT = re.compile(r"(?i)\b(war|invad|invasion|missile|airstrike|attack|explosion|nuclear|martial law|coup|default|bank (failure|collapse|run)|"
+                     r"collapse|emergency (rate|meeting|cut)|circuit breaker|trading (halt|halted|suspended)|market halt|flash crash|"
+                     r"pandemic|lockdown|earthquake|tsunami)\b")
+MKT_RX = re.compile(r"(?i)\b(fed|federal reserve|powell|fomc|rate (hike|cut|decision)|hikes? rates|cuts? rates|ecb|bank of japan|boj|"
+                    r"tariff|sanction|export (ban|curb|control)|cpi|inflation|jobs report|payrolls|unemployment rate|gdp|recession|"
+                    r"government shutdown|debt ceiling|treasury yields? (surge|jump|spike|soar)|opec|oil (surge|spike|soar|plunge|jumps?)|"
+                    r"downgrade[sd]? (the )?(u\.?s\.?|united states)|chip (ban|export)|stocks? (plunge|tumble|sink|crash|soar|surge)|"
+                    r"dow (plunges|tumbles|sinks|soars)|nasdaq (plunges|tumbles|sinks|soars)|s&p 500 (plunges|tumbles|sinks|soars))\b")
+
+
+def market_news_watch(fh, st, n, once, max_rings=3):
+    """the general news wire: a headline of the last 25 minutes that moves the whole market rings at once (a crisis word: priority 5).
+    Nothing of the wire is printed (the run log of a public repository is public)."""
+    try:
+        r = fh.get("/news", category="general")
+    except Exception as e:
+        print("market news failed:", clean_err(e))
+        return 0
+    if not isinstance(r, list):
+        return 0
+    seen = st.setdefault("seen_mkt", [])
+    cut, rung = time.time() - 25 * 60, 0
+    for x in sorted(r, key=lambda y: -(y.get("datetime") or 0)):
+        h, at = str(x.get("headline") or "")[:200], x.get("datetime") or 0
+        k = str(x.get("id") or h[:80])
+        if at < cut or k in seen or not h:
+            continue
+        hot = bool(MKT_HOT.search(h))
+        if not (hot or MKT_RX.search(h)):
+            continue
+        seen.append(k)
+        if rung >= max_rings or (not hot and st.get("mkt_n", 0) >= MKT_DAY_CAP):
+            continue
+        if not hot:
+            st["mkt_n"] = st.get("mkt_n", 0) + 1
+        when = t12a(dt.datetime.fromtimestamp(at, NY)) if (at and NY) else ""
+        sm = sum_ar(x.get("summary"), h)
+        msg = mkt_head(h) + (("\nالشرح: " + sm) if sm else "") + src_line(x.get("source") or "") + (("\nالوقت: " + when) if when else "")
+        if once(("mkth:" if hot else "mkt:") + k, ("عاجل: " if hot else "") + "خبر بيحرّك السوق", msg, priority=5 if hot else 4,
+                tags=["rotating_light" if hot else "newspaper"]):
+            rung += 1
+    del seen[:-400]
+    return rung
 
 
 def holdings_watch(fh, st, n, once, in_session=True, quotes=None):
@@ -460,9 +742,9 @@ def holdings_watch(fh, st, n, once, in_session=True, quotes=None):
                 word = "نازل" if q["pct"] < 0 else "طالع"
                 low = q.get("low") if q["pct"] < 0 else q.get("high")
                 once("hstep:%s:%s:%d" % (t, "d" if q["pct"] < 0 else "u", step),
-                     "%s %s %+.1f%% (%s)" % (t, word, q["pct"], t12(n)),
+                     "%s %s %+.1f%% (%s)" % (t, word, q["pct"], t12a(n)),
                      "سهم بمحفظتك.\nالسعر %.2f%s.\nعدّى %d%% اليوم.%s\n%s" % (q["last"], (" · أوطى اليوم %.2f" % low) if (low and q["pct"] < 0) else ((" · أعلى اليوم %.2f" % low) if low else ""), int(step),
-                      ("\nليش: " + newsc[t][0]["h"]) if newsc.get(t) else "", plan_line(q, newsc.get(t) or [], True, mk.get("SPY"), mk.get("SOXX"))),
+                      ("\nليش: " + ar_head(newsc[t][0]["h"])) if newsc.get(t) else "", plan_line(q, newsc.get(t) or [], True, mk.get("SPY"), mk.get("SOXX"))),
                      priority=5 if step >= 8 else 4, tags=["rotating_light" if q["pct"] < 0 else "chart_with_upwards_trend"])
         heads = newsc.get(t) if t in newsc else fh.news(t, 1)
         for h in heads[:6]:
@@ -476,8 +758,9 @@ def holdings_watch(fh, st, n, once, in_session=True, quotes=None):
                 px = ("\nالسعر %.2f (%+.1f%%)" % (q["last"], q["pct"])) if q else ""
                 pl = plan_line(q, [h], True, mk.get("SPY"), mk.get("SOXX")) if q else ("دخول: استنّى يفتح السوق ويبيّن ردّ الفعل، والسبب بيقرر.\n"
                      "خروج: إذا السهم فوق خط التركيز بمحفظتك، احسب قديش دولار بالخطر قبل الافتتاح.")
-                once("hnews:" + k, "عاجل: خبر على %s (%s)" % (t, t12(n)),
-                     "سهم بمحفظتك." + px + "\nالخبر:\n" + h.get("h", "") + ("\n" + h.get("src", "") if h.get("src") else "") + "\n" + pl,
+                sm = sum_ar(h.get("sum"), h.get("h"))
+                once("hnews:" + k, "عاجل: خبر على %s (%s)" % (t, t12a(n)),
+                     "سهم بمحفظتك." + px + "\nالخبر:\n" + ar_head(h.get("h", "")) + (("\nالشرح: " + sm) if sm else "") + src_line(h.get("src", "")) + "\n" + pl,   # eyes-2.6: the source's own short summary under the headline
                      priority=5, tags=["rotating_light"])
     del seen[:-600]
     return quotes
@@ -536,7 +819,7 @@ def extended(dry=False):
     today = n.date().isoformat()
     if st.get("day") != today:
         prev = {"day": st.get("day"), "panic_ideas": st.get("panic_ideas") or []}
-        st = {"day": today, "sent": {}, "prev": prev if prev["panic_ideas"] else st.get("prev"), "log": [], "seen_heads": st.get("seen_heads", [])}
+        st = {"day": today, "sent": {}, "prev": prev if prev["panic_ideas"] else st.get("prev"), "log": [], "seen_heads": st.get("seen_heads", []), "seen_mkt": st.get("seen_mkt", [])}
 
     def once(k, *a, **kw):
         if k in st["sent"]:
@@ -547,6 +830,10 @@ def extended(dry=False):
         wake_note(st, k, n)
         return ok
     holdings_watch(fh, st, n, once, in_session=False)
+    try:
+        market_news_watch(fh, st, n, once)   # eyes-2.6: market-wide breaking news outside the session too
+    except Exception as e:
+        print("market news check failed:", clean_err(e))
     try:
         holdings_events(fh, st, n, once)
     except Exception as e:   # the calendar must never stop the news watch
@@ -568,13 +855,13 @@ def intraday(dry=False):
         print("weekend: nothing")
         return 0
     if (n.hour, n.minute) < (9, 33) or (n.hour, n.minute) > (16, 5):
-        print("outside the session (%s): nothing" % t12(n))
+        print("outside the session (%s): nothing" % t12a(n))
         return 0
     stp = os.path.join(STATE_DIR, "state.json")
     st = load(stp, {})
     if st.get("day") != today:
         prev = {"day": st.get("day"), "panic_ideas": st.get("panic_ideas") or []}
-        st = {"day": today, "sent": {}, "prev": prev if prev["panic_ideas"] else st.get("prev"), "log": [], "seen_heads": st.get("seen_heads", [])}
+        st = {"day": today, "sent": {}, "prev": prev if prev["panic_ideas"] else st.get("prev"), "log": [], "seen_heads": st.get("seen_heads", []), "seen_mkt": st.get("seen_mkt", [])}
 
     def once(k, *a, **kw):
         if k in st["sent"]:
@@ -591,6 +878,14 @@ def intraday(dry=False):
         hq = holdings_watch(fh, st, n, once, in_session=True)
     except Exception as e:
         print("holdings check failed:", clean_err(e))
+    wake_flush(st, dry)
+    save(stp, st)
+
+    # 0b) eyes-2.6: market-wide breaking news
+    try:
+        market_news_watch(fh, st, n, once)
+    except Exception as e:
+        print("market news check failed:", clean_err(e))
     wake_flush(st, dry)
     save(stp, st)
 
@@ -620,17 +915,17 @@ def intraday(dry=False):
     if shock:
         st["shock"] = True
         g = panic_grade(vx["last"] if vx else None)
-        once("shock", "ذعر بالسوق هلّق (%s)" % t12(n),
-             mk + "\nهيدا يوم ذعر حسب القاعدة. ما تبيع بالذعر. من الساعة 2:30 بعد الضهر بفتّش أسهم S&P 500 يلي نزلت 10% أو أكتر مع الموجة، "
+        once("shock", "ذعر بالسوق هلّق (%s)" % t12a(n),
+             mk + "\nهيدا يوم ذعر حسب القاعدة. ما تبيع بالذعر. من الساعة " + ny_at_ams(14, 30) + " بفتّش أسهم إس آند بي 500 يلي نزلت 10% أو أكتر مع الموجة، "
              "وببعتلك الأفكار لتشتري قبل السكرة وتبيع بكرا عالسكرة.\nالمقاس من 2000: " + stats_line(g["win"], g["avg"], g.get("p10")) + ".",
              priority=5, tags=["rotating_light"])
     elif early:
-        once("early", "السوق عم ينزل بقوة (%s)" % t12(n), mk + "\nلسا مش ذعر. من 2000، 8 من كل 10 مرات متل هيك السوق بيرجع وبيسكّر أحسن من -2%. إذا كمّل برنّ عليك.", priority=3,
+        once("early", "السوق عم ينزل بقوة (%s)" % t12a(n), mk + "\nلسا مش ذعر. من 2000، 8 من كل 10 مرات متل هيك السوق بيرجع وبيسكّر أحسن من -2%. إذا كمّل برنّ عليك.", priority=3,
              tags=["warning"])
     if vx and vx["last"] >= 30 and vx.get("prev", 0) < 30:
         fs = MEASURED.get("fear_spike_index") or {}
         lv = (fs.get("by_level") or {}).get("vix40" if vx["last"] >= 40 else "vix30") or {}
-        once("vix30", "الخوف فوق 30 (%s)" % t12(n),
+        once("vix30", "الخوف فوق 30 (%s)" % t12a(n),
              "VIX هلّق %.1f. إذا سكّر فوق 30 وكانت أول مرة بـ20 جلسة، هيدي إشارة الخوف الكبير على المؤشر: QQQ بعد 60 جلسة %+.1f%% (ربح %d من 100). "
              "شرا بالتقسيط: نص عالسكرة ونص إذا نزل كمان 5%%." % (vx["last"], lv.get("qqq_60d", 4.56), round(lv.get("win", 0.69) * 100)),
              priority=4, tags=["chart_with_downwards_trend"])
@@ -646,11 +941,11 @@ def intraday(dry=False):
     for t, q in sorted(quotes.items(), key=lambda kv: kv[1]["pct"]):
         if abs(q["pct"]) >= MOVER_PCT:
             heads = fh.news(t, 1)
-            why = "\n".join("• " + h["h"] for h in heads[:2]) or "ما لقيت خبر للشركة: الحركة غالباً من السوق أو القطاع."
+            why = "\n".join("• " + ar_head(h["h"]) for h in heads[:2]) or "ما لقيت خبر للشركة: الحركة غالباً من السوق أو القطاع."
             if q["pct"] <= -20 and not shock:
                 why += "\nوقعة كبيرة على خبر خاص: ما بتنلحق كصفقة سريعة. يلي بيحسمها نوع الشركة وسبب الوقعة: اطلب دراسة من المستشار."
             word = "نازل" if q["pct"] < 0 else "طالع"
-            once("mover:" + t, "%s %s %+.1f%% (%s)" % (t, word, q["pct"], t12(n)), "السعر %.2f.\nليش:\n%s\n%s" % (q["last"], why,
+            once("mover:" + t, "%s %s %+.1f%% (%s)" % (t, word, q["pct"], t12a(n)), "السعر %.2f.\nليش:\n%s\n%s" % (q["last"], why,
                  plan_line(q, heads, False, (idx.get("SPY") or {}).get("pct"), (idx.get("SOXX") or {}).get("pct"))),
                  priority=3, tags=["mag"])
 
@@ -667,24 +962,24 @@ def intraday(dry=False):
             body = []
             for i, x in enumerate(ideas[:5], 1):
                 body.append("%d) %s %+.1f%% على %.2f، وقف %.2f" % (i, x["t"], x["pct"], x["last"], x["last"] * 0.92))
-            once("panic_ideas", "أفكار يوم الذعر، المقاس: شرا قبل السكرة (%s)" % t12(n),
+            once("panic_ideas", "أفكار يوم الذعر، المقاس: شرا قبل السكرة (%s)" % t12a(n),
                  "\n".join(body) + "\nالمقاس: شرا قبل سكرة اليوم وطلعة بكرا عالسكرة. المسك ليوم تاني نتيجته بالمقاس أضعف. هاي قراءة مقاسة مش أمر، والقرار إلك.\n"
-                 "المقاس من 2000 (درجة %s): %s.\nسلة أعمق 5 أسهم: ربح 60 من 100 يوم، معدّل +2.5%%." % (g["id"], stats_line(g["win"], g["avg"], g.get("p10"))),
+                 "المقاس من 2000 (درجة %s): %s.\nسلة أعمق 5 أسهم: ربح 60 من 100 يوم، معدّل +2.5%%." % (grade_ar(g["id"]), stats_line(g["win"], g["avg"], g.get("p10"))),
                  priority=5, tags=["moneybag"])
         else:
-            once("panic_none", "يوم ذعر بلا فكرة نظيفة (%s)" % t12(n),
-                 "فتّشت أسهم S&P 500: ما في سهم نزل 10% مع الموجة بلا خبر خاص فيه. ما في صفقة اليوم.", priority=3)
+            once("panic_none", "يوم ذعر بلا فكرة نظيفة (%s)" % t12a(n),
+                 "فتّشت أسهم إس آند بي 500: ما في سهم نزل 10% مع الموجة بلا خبر خاص فيه. ما في صفقة اليوم.", priority=3)
 
     # 4) the day after: sell reminder
     prev = st.get("prev") or {}
     if prev.get("panic_ideas") and (n.hour, n.minute) >= SELL_REMIND_AT:
         names = "، ".join(x["t"] for x in prev["panic_ideas"][:5])
-        once("sell_reminder", "موعد الطلعة المقاسة لأفكار امبارح (%s)" % t12(n),
+        once("sell_reminder", "موعد الطلعة المقاسة لأفكار امبارح (%s)" % t12a(n),
              "%s: موعد الطلعة المقاسة اليوم قبل السكرة. المسك ليوم تاني نتيجته بالمقاس أضعف (ربح 52 من 100 بدل 60). تذكير مش أمر: إذا السبب لسا قايم القرار إلك." % names, priority=5, tags=["bell"])
 
     if not st["sent"].get("hello"):
         st["sent"]["hello"] = n.isoformat()
-        ring("العيون شغّالة (%s)" % t12(n), mk, priority=1, dry=dry)
+        ring("العيون شغّالة (%s)" % t12a(n), mk, priority=1, dry=dry)
     st["calls"] = fh.calls
     wake_flush(st, dry)
     save(stp, st)
@@ -869,7 +1164,7 @@ def nightly(dry=False):
                 for i, x in enumerate(picks, 1):
                     tr = tiers.get(x["tier"], {})
                     body.append("%d) %s نزل %.1f%% بـ5 جلسات بلا حجم، آخر سعر %.2f، وقف تحت %.2f (درجة %s: ربح %d من 100، معدّل %+.1f%%)" % (
-                        i, x["t"], -x["r5"], x["last"], x["low5"] * 0.98, x["tier"], round(tr.get("win", 0.6) * 100), tr.get("avg", 2.0)))
+                        i, x["t"], -x["r5"], x["last"], x["low5"] * 0.98, grade_ar(x["tier"]), round(tr.get("win", 0.6) * 100), tr.get("avg", 2.0)))
                 ring("نزلة هادية عميقة: فكرة لبكرا عالفتحة",
                      "\n".join(body) + "\nالمقاس: شرا عالفتحة وطلعة بعد 5 جلسات عالسكرة. إذا طلع خبر سيء ورا النزلة، الفكرة بتسقط. قراءة مقاسة مش أمر، والقرار إلك.",
                      priority=4, tags=["chart_with_upwards_trend"], dry=dry)
@@ -927,7 +1222,7 @@ def session(dry=False, every=300, max_minutes=330, sleep=time.sleep):
         n = now_ny()
         hm = (n.hour, n.minute)
         if n.weekday() >= 5 or (n.weekday() == 4 and hm > (19, 30)):
-            print("weekend (%s): the chain stops, Monday's schedule starts it again" % t12(n))
+            print("weekend (%s): the chain stops, Monday's schedule starts it again" % t12a(n))
             return 0
         if (9, 33) <= hm <= (16, 5):
             try:
@@ -1075,6 +1370,32 @@ def selftest():
     holdings_watch(FakeFH(), st2, nn, fonce2, in_session=False)   # before the open: no price, the headline rings alone
     os.environ.pop("HOLDINGS", None)
     check("holdings: critical news before the open rings loud", [p for k, p in rings2 if k.startswith("hnews:")] == [5])
+    # eyes-2.5: Arabic only on the phone and Amsterdam time (offline: no translation service is called)
+    global TR_OFF
+    TR_OFF = True
+    a1 = ar_head("Congress passes sweeping AI chip and tool export curbs, sending bill to Trump")
+    a2 = ar_head("Cantor Fitzgerald downgrades four AI infrastructure stocks: what to monitor")
+    check("arabic: with no translation a headline becomes its kind in Arabic",
+          a1.startswith("قيود تصدير") and a2.startswith("محلل خفّض") and not latin_left(a1 + " " + a2, set()))
+    check("arabic: sources in Arabic", src_ar("Yahoo") == "ياهو" and src_ar("SeekingAlpha") == "سيكينغ ألفا" and src_ar("Reuters") == "رويترز"
+          and src_line("") == "" and src_line("Yahoo") == "\nالمصدر: ياهو")
+    check("arabic: the last check keeps tickers and numbers, drops English", arabic_only("NVDA نازل hello world 5%", {"NVDA"}) == "NVDA نازل 5%"
+          and arabic_only("SPY +0.6%، QQQ -0.3%، الخوف (VIX) 17.0", {"SPY", "QQQ", "VIX"}) == "SPY +0.6%، QQQ -0.3%، الخوف (VIX) 17.0")
+    check("time: Amsterdam on the phone, at night «بالليل»", t12a(dt.datetime(2026, 12, 21, 19, 29, tzinfo=NY)) == "1:29 بالليل"
+          and t12a(dt.datetime(2026, 12, 21, 17, 23)) == "11:23 بالليل" and t12(dt.datetime(2026, 11, 5, 21, 50)) == "9:50 المسا")
+    os.environ["HOLDINGS"] = "NVDA"
+    st3, msgs = {"sent": {}}, []
+    def fonce3(k, *a, **kw):
+        if k in st3["sent"]:
+            return False
+        st3["sent"][k] = 1; msgs.append(a); return True
+    holdings_watch(FakeFH(), st3, nn, fonce3, in_session=False)
+    os.environ.pop("HOLDINGS", None)
+    allm = " ".join(a[0] + " " + a[1] for a in msgs)
+    check("arabic: the holdings news alert has no English but the ticker, its source in Arabic, Amsterdam time",
+          bool(msgs) and not latin_left(allm, {"NVDA"}) and "(4:00 بعد الضهر)" in msgs[0][0] and "المصدر: رويترز" in msgs[0][1])
+    pw = plan_line({"sym": "ZZZ", "pct": -12.0, "last": 50.0, "low": 49.0}, [{"h": "Stocks slide as yields jump"}], False, -4.0, -3.0)
+    check("plan: the close is said in Amsterdam time", "بنيويورك" not in pw and not latin_left(pw, {"ZZZ"}))
     global intraday, now_ny, nightly, STATE_DIR, extended
     import tempfile
     keep = (intraday, now_ny, nightly, STATE_DIR, extended)
@@ -1097,6 +1418,58 @@ def selftest():
     check("chain: nightly once", len(nights) == 1 and nights[0].hour == 18)
     check("chain: holdings news after the close", len(exts) > 5 and all((x.hour, x.minute) > (16, 5) for x in exts))
     check("chain: hand-over on time", (clock[0].year, rc2) == (2026, 0))
+    # eyes-2.6: the work of 14-17 Nov 2026 that had never been uploaded
+    TR_OFF = True
+    check("critical: a bare «CEO» or «oust» is not news, a departure is",
+          not any(CRIT_RX.search(x) for x in ("Hive CEO says bitcoin will rise next year", "Why this fund manager wants to oust the board, in theory",
+                                              "Interim results due next week", "Fidelity CEO says retirement savers should stay the course",
+                                              "Acme CEO says company to leave the China market", "Nvidia shares in focus"))
+          and all(CRIT_RX.search(x) for x in ("Nvidia CEO Jensen Huang resigns, CFO named interim chief", "Acme CEO stepped down after probe",
+                                              "Acme chief executive to retire in March", "Acme names new CEO", "Acme CEO Jane Roe out as board loses patience",
+                                              "Acme announces CEO transition", "Acme cuts guidance", "Acme CEO steps aside", "Board ousted the founder")))
+
+    class FakeWire:
+        def __init__(self, items):
+            self.items = items
+
+        def get(self, path, **q):
+            return self.items if (path, q.get("category")) == ("/news", "general") else None
+    nowt = time.time()
+    wire = [{"id": 1, "headline": "Missile attack hits Gulf oil terminal, crude jumps", "summary": "Crude rose after the strike.", "source": "Reuters", "datetime": nowt - 300},
+            {"id": 2, "headline": "Fed cuts rates by a surprise half point", "summary": "", "source": "CNBC", "datetime": nowt - 600},
+            {"id": 3, "headline": "Celebrity chef opens a new restaurant", "source": "X", "datetime": nowt - 200},
+            {"id": 4, "headline": "Tariff talks collapse", "source": "Bloomberg", "datetime": nowt - 2 * 3600}]
+    mk_r, mk_st = [], {"sent": {}}
+
+    def monce(k, *a, **kw):
+        if k in mk_st["sent"]:
+            return False
+        mk_st["sent"][k] = 1
+        mk_r.append((k, a[0], a[1], kw.get("priority")))
+        return True
+    n1 = market_news_watch(FakeWire(wire), mk_st, nn, monce)
+    n2 = market_news_watch(FakeWire(wire), mk_st, nn, monce)
+    check("market news: a crisis rings loud, a market headline rings, the rest and the old stay silent, nothing twice",
+          (n1, n2) == (2, 0) and [(k, p) for k, _, _, p in mk_r] == [("mkth:1", 5), ("mkt:2", 4)])
+    check("market news: Arabic only on the phone, the source in Arabic, Amsterdam time",
+          len(mk_r) == 2 and all(not latin_left(a + " " + b, set()) for _, a, b, _ in mk_r) and "رويترز" in mk_r[0][2]
+          and mk_r[0][1].startswith("عاجل: ") and "الوقت: " in mk_r[0][2] and mk_r[0][2].startswith("حدث أمني") and mk_r[1][2].startswith("خبر عن البنوك المركزية"))
+    check("market news: only a crisis wakes the tasks", (wake_kind("mkth:1"), wake_kind("mkt:2")) == ("market", None))
+    many = [{"id": 100 + i, "headline": "Stocks plunge as inflation jumps %d" % i, "source": "AP", "datetime": nowt - 60} for i in range(6)]
+    mk_st2 = {"sent": {}}
+    check("market news: at most three rings a check", market_news_watch(FakeWire(many), mk_st2, nn, lambda k, *a, **kw: True) == 3 and len(mk_st2["seen_mkt"]) == 6)
+    capst, capr = {"sent": {}}, []
+
+    def conce2(k, *a, **kw):
+        capr.append(k)
+        return True
+    for b in range(4):   # four checks, three fresh ordinary headlines each, then one crisis
+        market_news_watch(FakeWire([{"id": 500 + 10 * b + i, "headline": "Fed official says inflation is cooling %d-%d" % (b, i), "source": "AP", "datetime": nowt - 30} for i in range(3)]), capst, nn, conce2)
+    market_news_watch(FakeWire([{"id": 900, "headline": "Flash crash hits Asian markets", "source": "AP", "datetime": nowt - 30}]), capst, nn, conce2)
+    check("market news: at most six ordinary headlines a day, a crisis still rings",
+          len([k for k in capr if k.startswith("mkt:")]) == MKT_DAY_CAP and capr[-1] == "mkth:900" and len(capst["seen_mkt"]) == 13)
+    check("market news: a wire that fails stops nothing", market_news_watch(FakeWire(None), {"sent": {}}, nn, monce) == 0)
+    check("summary: no translation, no line (never English)", sum_ar("Crude rose after the strike.", "x") == "" and sum_ar("", "x") == "" and sum_ar("same", "same") == "")
     print("SELFTEST", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
@@ -1112,8 +1485,9 @@ def main(argv):
         return session(dry)
     if mode == "test":
         n = now_ny()
-        ok = ring("تجربة: العيون موصولة (%s بتوقيت نيويورك)" % t12(n),
-                  "إذا وصلك هالجرس بصوت عالي، كل شي جاهز. وقت الذعر رح يجيك متله، ومعه الأسهم والسعر والوقف.", priority=5,
+        ok = ring("تجربة: العيون موصولة (%s بتوقيت أمستردام)" % t12a(n),
+                  "إذا وصلك هالجرس بصوت عالي، كل شي جاهز. وقت الذعر رح يجيك متله، ومعه الأسهم والسعر والوقف.\nتجربة ترجمة خبر: "
+                  + ar_head("Congress passes sweeping AI chip and tool export curbs, sending bill to Trump"), priority=5,
                   tags=["white_check_mark"], dry=dry)
         return 0 if ok or dry else 1
     if mode == "selftest":
