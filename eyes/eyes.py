@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover
     NY = None
     AMS = None
 
-VERSION = "eyes-2.6"
+VERSION = "eyes-2.7"
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.environ.get("EYES_STATE", os.path.join(HERE, "state"))
 OUT_DIR = os.path.join(HERE, "out")
@@ -125,6 +125,26 @@ def t12a(d):
     if d.tzinfo is None:
         d = d.replace(tzinfo=NY)
     return t12(d.astimezone(AMS))
+
+
+# eyes-2.7 (24 Dec 2026, owner: «كل شغلة بتنكتب، خاصة الأخبار والتغييرات، بدّو يكون حدّها تاريخ»): every alert says its day and its time.
+AR_MONTHS = ["كانون التاني", "شباط", "آذار", "نيسان", "أيار", "حزيران", "تموز", "آب", "أيلول", "تشرين الأول", "تشرين التاني", "كانون الأول"]
+
+
+def stamp_ar(d=None):
+    """eyes-2.7: the day and the time in Amsterdam, for the time line of an alert: 24 كانون الأول 2:15 بعد الضهر"""
+    d = d or now_ny()
+    if d.tzinfo is None and NY is not None:
+        d = d.replace(tzinfo=NY)
+    if AMS is not None and d.tzinfo is not None:
+        d = d.astimezone(AMS)
+    return "%d %s %s" % (d.day, AR_MONTHS[d.month - 1], t12(d))
+
+
+def with_time(message, d=None):
+    """eyes-2.7: an alert that has no time line gets one (the moment it is sent); one that has its own keeps it"""
+    message = str(message or "")
+    return message if "الوقت: " in message else (message.rstrip() + "\nالوقت: " + stamp_ar(d))
 
 
 def ny_at_ams(h, m):
@@ -447,6 +467,7 @@ def arabic_only(s, allowed=None):
 def ring(title, message, priority=3, tags=None, dry=False):
     """send one notification to the owner's phone (ntfy). priority 5 = urgent (loud, through do-not-disturb)."""
     title, message = arabic_only(title), arabic_only(message)   # eyes-2.5: the last check, nothing English but tickers
+    message = with_time(message)   # eyes-2.7: no alert without its day and time
     topic = secret("NTFY_TOPIC")
     body = {"topic": topic or "", "title": title, "message": message, "priority": int(priority), "tags": tags or []}
     if PUBLIC_LOG:   # a public repository shows its run log to everyone: no names, no text
@@ -709,7 +730,7 @@ def market_news_watch(fh, st, n, once, max_rings=3):
             continue
         if not hot:
             st["mkt_n"] = st.get("mkt_n", 0) + 1
-        when = t12a(dt.datetime.fromtimestamp(at, NY)) if (at and NY) else ""
+        when = stamp_ar(dt.datetime.fromtimestamp(at, NY)) if (at and NY) else ""   # eyes-2.7: the news's own day and time
         sm = sum_ar(x.get("summary"), h)
         msg = mkt_head(h) + (("\nالشرح: " + sm) if sm else "") + src_line(x.get("source") or "") + (("\nالوقت: " + when) if when else "")
         if once(("mkth:" if hot else "mkt:") + k, ("عاجل: " if hot else "") + "خبر بيحرّك السوق", msg, priority=5 if hot else 4,
@@ -1455,6 +1476,12 @@ def selftest():
           len(mk_r) == 2 and all(not latin_left(a + " " + b, set()) for _, a, b, _ in mk_r) and "رويترز" in mk_r[0][2]
           and mk_r[0][1].startswith("عاجل: ") and "الوقت: " in mk_r[0][2] and mk_r[0][2].startswith("حدث أمني") and mk_r[1][2].startswith("خبر عن البنوك المركزية"))
     check("market news: only a crisis wakes the tasks", (wake_kind("mkth:1"), wake_kind("mkt:2")) == ("market", None))
+    # eyes-2.7: every alert carries its day and time
+    if AMS is not None:
+        check("time line: the day, the month and the Amsterdam time", stamp_ar(dt.datetime(2026, 12, 24, 14, 15, tzinfo=AMS)) == "24 كانون الأول 2:15 بعد الضهر")
+    check("time line: added to an alert that has none, kept when it has its own",
+          with_time("خبر").startswith("خبر\nالوقت: ") and any(m in with_time("خبر") for m in AR_MONTHS) and with_time("خبر\nالوقت: هلّق") == "خبر\nالوقت: هلّق")
+    check("time line: the market headline says its day", any(m in mk_r[0][2] for m in AR_MONTHS))
     many = [{"id": 100 + i, "headline": "Stocks plunge as inflation jumps %d" % i, "source": "AP", "datetime": nowt - 60} for i in range(6)]
     mk_st2 = {"sent": {}}
     check("market news: at most three rings a check", market_news_watch(FakeWire(many), mk_st2, nn, lambda k, *a, **kw: True) == 3 and len(mk_st2["seen_mkt"]) == 6)
