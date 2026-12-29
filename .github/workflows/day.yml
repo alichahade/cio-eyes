@@ -1,0 +1,42 @@
+name: day
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "pre, quotes, first, close, selftest"
+        required: true
+        default: "quotes"
+  push:
+    paths: [".github/workflows/day.yml"]
+permissions:
+  contents: write
+concurrency:
+  group: day
+jobs:
+  day:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4   # the night scan's daily bars, read only
+        with:
+          path: |
+            data/daily
+            data/cs.txt
+            data/fred
+          key: scan-none
+          restore-keys: scan-
+      - run: pip install -q numpy
+      - run: python3 day/day.py selftest
+      - env:
+          F: ${{ secrets.FINNHUB_API_KEY }}
+          M: ${{ secrets.MASSIVE_API_KEY }}
+          T: ${{ secrets.TIINGO_API_KEY }}
+        run: |
+          MODE="${{ github.event.inputs.mode || 'pre' }}"
+          python3 day/day.py "$MODE"
+      - run: |
+          git config user.name "cio-day"
+          git config user.email "cio-day@users.noreply.github.com"
+          git add day/out
+          git diff --cached --quiet || (git commit -m "day: update" && git pull --rebase && git push)
