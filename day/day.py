@@ -1,4 +1,4 @@
-"""day-1.0 (29 Dec 2026): eyes for the daily trade. Paper research only: no orders, no phone rings, no holdings, no key is ever printed.
+"""day-1.1 (29 Dec 2026): eyes for the daily trade. Paper research only: no orders, no phone rings, no holdings, no key is ever printed.
   pre     before the open: how often each candidate reached a target before a stop in its own last 60 sessions (real) and in 10,000
           neutral replays (no opinion on direction), after cost; plus pooled tests of two day-trade ideas.
   quotes  stamped prices of the candidates (Tiingo IEX, checked against Finnhub).
@@ -8,7 +8,7 @@ Candidates: the night scan (scan/out/latest.json) + day/names.txt. Standard libr
 import csv, datetime as D, glob, json, os, sys, time, urllib.error, urllib.request as U
 from zoneinfo import ZoneInfo
 import numpy as np
-VERSION = "day-1.0"
+VERSION = "day-1.1"
 NY, AMS = ZoneInfo("America/New_York"), ZoneInfo("Europe/Amsterdam")
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 OUT = os.path.join(HERE, "out"); DATA = os.path.join(ROOT, "data")
@@ -115,20 +115,21 @@ def sessions(rows):
     return np.array(out[-60:], dtype=float) if out else np.zeros((0, BARS, 4))
 
 def touch(entry, o, h, l, c, tp, sl):
-    """win share, loss share, neither share, average net %. A bar that touches both counts as the stop; a gap through the stop fills at that open."""
+    """win share, loss share, neither share, average net %. A bar that touches both counts as the stop; a gap through the stop or the target fills at that open."""
     e = entry[:, None]; up, dn = h >= e * (1 + tp / 100), l <= e * (1 - sl / 100); big = o.shape[1]
     iu = np.where(up.any(1), up.argmax(1), big); idn = np.where(dn.any(1), dn.argmax(1), big)
     r = np.arange(len(entry)); win, loss = iu < idn, (idn <= iu) & (idn < big)
     fill = np.minimum(o[r, np.minimum(idn, big - 1)] / entry - 1, -sl / 100) * 100
-    ret = np.where(win, tp, np.where(loss, fill, (c[:, -1] / entry - 1) * 100)) - COST
+    good = np.maximum(o[r, np.minimum(iu, big - 1)] / entry - 1, tp / 100) * 100
+    ret = np.where(win, good, np.where(loss, fill, (c[:, -1] / entry - 1) * 100)) - COST
     return [round(100 * win.mean()), round(100 * loss.mean()), round(100 * (1 - win.mean() - loss.mean())), round(float(ret.mean()), 2)]
 
 def chain(b, i, days): return b[i:i + days].reshape(-1, 4)
 
 def replay(b, days, rng):
-    """neutral replays: hour-long pieces of the stock's own bars at the same time of day, its own night gaps, average drift taken out"""
+    """neutral replays: hour-long pieces of the stock's own bars at the same time of day, its own night gaps, the average drift of every hour and night taken out"""
     n = len(b); prev = np.concatenate([b[:1, 0, 0], b[:-1, -1, 3]]); pc = np.concatenate([prev[:, None], b[:, :-1, 3]], 1)
-    x = np.log(b / pc[:, :, None]); x -= x[:, :, 3].mean(); blocks = [(k, min(k + 12, BARS)) for k in range(0, BARS, 12)]
+    x = np.log(b / pc[:, :, None]); x -= x[:, :, 3].mean(0)[None, :, None]; blocks = [(k, min(k + 12, BARS)) for k in range(0, BARS, 12)]
     parts = []
     for d in range(days):
         for a, z in blocks: parts.append(x[rng.integers(0, n, REPLAYS), a:z])
@@ -201,6 +202,7 @@ lead_score = {}
 def first():
     u, z, last = daily(); q = tiingo() if u else {}
     fresh = {t: q[t] for t in u if t in q and q[t]["o"] and q[t]["at"].astimezone(NY).date() == now().date()}
+    print("whole-market list:", len(q), "names; liquid universe:", len(u), "; fresh today:", len(fresh), "; daily bars until", last)
     src = "tiingo, whole market"; spy = (tiingo(["SPY"]) or {}).get("SPY") or finnhub("SPY")
     if len(fresh) < 300:
         src = "candidates only (whole-market list not available: %d fresh of %d)" % (len(fresh), len(u)); fresh = {}
@@ -244,13 +246,14 @@ def selftest():
     check("target first", one([(100, 101, 99.5, 100.5), (100.5, 102.1, 100, 102)], 2, 1) == [100, 0, 0, round(2 - COST, 2)])
     check("both in one bar counts as the stop", one([(100, 103, 98, 100)], 2, 1) == [0, 100, 0, round(-1 - COST, 2)])
     check("a gap through the stop fills at the open", one([(100, 100.5, 99.8, 100), (95, 96, 94, 95)], 2, 1) == [0, 100, 0, round(-5 - COST, 2)])
+    check("a gap over the target fills at the open", one([(100, 100.5, 99.8, 100), (105, 106, 104, 105)], 2, 1) == [100, 0, 0, round(5 - COST, 2)])
     check("neither: the last close decides", one([(100, 100.4, 99.8, 100.3)], 2, 1) == [0, 0, 100, round(0.3 - COST, 2)])
     r = np.random.default_rng(1); s = np.exp(np.cumsum(r.normal(0, .0015, (60, BARS, 4)).reshape(60 * BARS, 4)[:, 3])).reshape(60, BARS) * 50
     o = np.concatenate([[50.], s.reshape(-1)[:-1]]).reshape(60, BARS); b = np.stack([o, np.maximum(o, s) * 1.0005, np.minimum(o, s) * .9995, s], 2)
     x = odds(b); y = {(c[0], c[1]): c for c in x["d5"]}
     check("shares add to 100", all(abs(sum(c[2:5]) - 100) <= 1 and abs(sum(c[6:9]) - 100) <= 1 for k in ("d1", "d5") for c in x[k]))
     check("a neutral walk: a wide target is reached less often", y[(1, 3)][6] > y[(5, 3)][6] and y[(3, 3)][6] < 62)
-    check("a neutral walk earns nothing: the average is about minus the cost", all(abs(c[9] + COST) < .15 for c in x["d5"]))
+    check("a neutral walk earns nothing: the average is about minus the cost", all(abs(c[9] + COST) < .12 for c in x["d5"]))
     check("same seed, same answer", odds(b) == x)
     t0 = int(D.datetime(2026, 12, 28, 9, 30, tzinfo=NY).timestamp() * 1000); full = [dict(t=t0 + k * 300000, o=10, h=11, l=9, c=10) for k in range(78)]
     check("sessions: a full day is kept, a half day is not", len(sessions(full)) == 1 and len(sessions(full[:42])) == 0)
