@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover
     NY = None
     AMS = None
 
-VERSION = "eyes-2.7"
+VERSION = "eyes-2.8"
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.environ.get("EYES_STATE", os.path.join(HERE, "state"))
 OUT_DIR = os.path.join(HERE, "out")
@@ -1213,19 +1213,40 @@ def nightly(dry=False):
     return 0
 
 
-def handoff():
+# eyes-2.8 (29 Dec 2026): GitHub's own schedule runs hours late, so the chain starts the daily-trade module (day/day.py) itself: New York time
+DAY_SLOTS = [((6, 45), "pre"), ((7, 35), "quotes"), ((10, 5), "first"), ((10, 28), "quotes"), ((16, 7), "close")]
+
+
+def day_due(hm, done):
+    """the slots that are due now: at most 25 minutes late, once a day each"""
+    m = hm[0] * 60 + hm[1]
+    return [("%d:%02d" % at, mode) for at, mode in DAY_SLOTS if 0 <= m - (at[0] * 60 + at[1]) <= 25 and "%d:%02d" % at not in done]
+
+
+def day_call(n, start=None):
+    p = os.path.join(STATE_DIR, "day_calls.json")
+    st = load(p, {})
+    if st.get("day") != n.date().isoformat():
+        st = {"day": n.date().isoformat(), "done": []}
+    for at, mode in day_due((n.hour, n.minute), st["done"]):
+        st["done"].append(at)
+        save(p, st)
+        (start or handoff)("day.yml", mode)
+
+
+def handoff(flow="eyes.yml", mode="session"):
     """start the next job of the chain (GitHub allows a workflow to dispatch itself with its own token)"""
     tok, repo = secret("GH_TOKEN"), os.environ.get("GITHUB_REPOSITORY", "")
     if not tok or not repo:
         print("handoff: no token or repository (not on GitHub): skipped")
         return False
-    req = urllib.request.Request("https://api.github.com/repos/%s/actions/workflows/eyes.yml/dispatches" % repo,
-                                 data=json.dumps({"ref": os.environ.get("GITHUB_REF_NAME", "main"), "inputs": {"mode": "session"}}).encode(),
+    req = urllib.request.Request("https://api.github.com/repos/%s/actions/workflows/%s/dispatches" % (repo, flow),
+                                 data=json.dumps({"ref": os.environ.get("GITHUB_REF_NAME", "main"), "inputs": {"mode": mode}}).encode(),
                                  headers={"User-Agent": UA, "Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json",
                                           "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
-            print("handoff: next job started", r.status)
+            print("handoff: %s %s started" % (flow, mode), r.status)
             return True
     except Exception as e:
         print("handoff failed:", str(e).replace(tok, "***"))
@@ -1245,6 +1266,10 @@ def session(dry=False, every=300, max_minutes=330, sleep=time.sleep):
         if n.weekday() >= 5 or (n.weekday() == 4 and hm > (19, 30)):
             print("weekend (%s): the chain stops, Monday's schedule starts it again" % t12a(n))
             return 0
+        try:
+            day_call(n)
+        except Exception as e:
+            print("day module not started:", clean_err(e))
         if (9, 33) <= hm <= (16, 5):
             try:
                 intraday(dry)
@@ -1476,6 +1501,8 @@ def selftest():
           len(mk_r) == 2 and all(not latin_left(a + " " + b, set()) for _, a, b, _ in mk_r) and "رويترز" in mk_r[0][2]
           and mk_r[0][1].startswith("عاجل: ") and "الوقت: " in mk_r[0][2] and mk_r[0][2].startswith("حدث أمني") and mk_r[1][2].startswith("خبر عن البنوك المركزية"))
     check("market news: only a crisis wakes the tasks", (wake_kind("mkth:1"), wake_kind("mkt:2")) == ("market", None))
+    # eyes-2.8: the daily-trade module starts at its hours, once each
+    check("day module: due once, never very late", (day_due((10, 9), []), day_due((10, 9), ["10:05"]), day_due((12, 0), [])) == ([("10:05", "first")], [], []))
     # eyes-2.7: every alert carries its day and time
     if AMS is not None:
         check("time line: the day, the month and the Amsterdam time", stamp_ar(dt.datetime(2026, 12, 24, 14, 15, tzinfo=AMS)) == "24 كانون الأول 2:15 بعد الضهر")
